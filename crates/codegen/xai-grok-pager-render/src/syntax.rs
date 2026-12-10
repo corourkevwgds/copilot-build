@@ -125,7 +125,7 @@ pub fn get_syntect() -> &'static Syntect {
         // source palette only has to be a full one — polarity is irrelevant.
         | ThemeKind::Terminal
         | ThemeKind::Auto => SYNTECT_GROKNIGHT
-            .get_or_init(|| Syntect::new(include_bytes!("../assets/grok-night.tmTheme"))),
+            .get_or_init(|| Syntect::new(include_bytes!("../assets/monokai.tmTheme"))),
         ThemeKind::TokyoNight => SYNTECT_TOKYONIGHT
             .get_or_init(|| Syntect::new(include_bytes!("../assets/tokyo-night.tmTheme"))),
         ThemeKind::GrokDay => SYNTECT_GROKDAY

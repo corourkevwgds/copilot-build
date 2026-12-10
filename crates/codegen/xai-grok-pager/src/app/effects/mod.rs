@@ -2101,25 +2101,13 @@ pub(crate) fn execute(
                 });
         }
         Effect::FetchChangelog => {
-            tasks
-                .spawn(async move {
-                    let changelog = tokio::task::spawn_blocking(|| {
-                            xai_grok_shell::util::changelog::ChangelogManager::new()
-                                .fetch()
-                        })
-                        .await
-                        .unwrap_or_else(|e| {
-                            tracing::warn!(error = %e, "changelog fetch task failed");
-                            xai_grok_shell::util::changelog::Changelog {
-                                markdown: None,
-                                entries: None,
-                            }
-                        });
-                    TaskResult::ChangelogFetched {
-                        markdown: changelog.markdown,
-                        entries: changelog.entries.unwrap_or_default(),
-                    }
-                });
+            // cb: no remote changelog (it is Grok Build's, served by xAI).
+            tasks.spawn(async move {
+                TaskResult::ChangelogFetched {
+                    markdown: None,
+                    entries: Vec::new(),
+                }
+            });
         }
         Effect::PersistAnnouncementsHidden { hidden_ids } => {
             tasks

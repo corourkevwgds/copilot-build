@@ -1,3 +1,26 @@
+## Copilot Build (`cb`)
+
+This fork runs the Grok Build terminal UI as **`cb`**, backed by **GitHub Copilot** instead of Grok/xAI, with a **Monokai** theme by default.
+
+- **Agent:** `cb` starts the official GitHub Copilot CLI as its agent (`copilot --acp --disable-client-telemetry`) and uses your existing Copilot subscription. Models, sign-in, and inference all come from Copilot.
+- **Privacy:** Grok/xAI telemetry, analytics, trace upload, feedback, changelog fetch, and auto-update are forced off at startup. Copilot client telemetry is off too. Server-side telemetry is outside the client's control.
+- **Config:** `~/.cb` (override with `GROK_HOME`). Set `CB_COPILOT_BIN` to use a specific Copilot CLI binary.
+- **Not affiliated:** this is an independent project, not an official GitHub product.
+
+### Install (macOS)
+
+```sh
+brew install --cask copilot-cli && copilot login
+brew tap corourkevwgds/copilot-build https://github.com/corourkevwgds/copilot-build
+brew install --HEAD corourkevwgds/copilot-build/cb
+# or from a checkout: cargo install --locked --path crates/codegen/xai-grok-pager-bin
+cb
+```
+
+Building from source needs Rust and `protoc` (`brew install protobuf`).
+
+The rest of this README describes the upstream Grok Build source snapshot.
+
 <div align="center">
 
 <h1>

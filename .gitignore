@@ -1,3 +1,4 @@
 /target
+/.planning/
 **/*.rs.bk
 .DS_Store

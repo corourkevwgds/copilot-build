@@ -3,6 +3,7 @@
 //! This module spawns the agent process, initializes the protocol, authenticates, and provides the channel for communication.
 /// Shared plan-file size cap for the pager keep.
 pub(crate) const MAX_PLAN_FILE_BYTES: usize = 256 * 1024;
+pub mod copilot;
 pub mod leader_bridge;
 pub mod meta;
 pub mod model_state;
@@ -218,10 +219,13 @@ pub async fn connect(cancel: &CancellationToken, flags: ConnectFlags) -> Result<
         leader: LeaderMode::Standalone,
         interactivity: Interactivity::Interactive,
     });
-    let memory_config = agent_config.memory_config.clone();
-    let spawned = spawn::spawn_grok_shell(agent_config, cancel, memory_config).await?;
-    let auth_manager = spawned.auth_manager.clone();
-    initialize_connection(AgentEndpoint::from(spawned), &flags, auth_manager).await
+    // cb: the agent is always the GitHub Copilot CLI over ACP.
+    let auth_manager = std::sync::Arc::new(xai_grok_login::AuthManager::new_with_proxy_base_url(
+        &xai_grok_shell::util::grok_home::grok_home(),
+        agent_config.grok_com_config.clone(),
+        agent_config.endpoints.proxy_url(),
+    ));
+    copilot::connect_copilot(cancel, flags, auth_manager).await
 }
 /// Finishes connecting to an agent. Sends it `initialize`, works out whether the user must log in first, and returns the `AcpConnection`.
 /// Every agent target is connected through this function, so these steps are written once.
@@ -904,7 +908,7 @@ mod tests {
     fn startup_auth_xai_api_key_not_first_still_requires_login() {
         use xai_grok_shell::agent::auth_method::{GROK_COM_METHOD_ID, XAI_API_KEY_METHOD_ID};
         let methods = vec![
-            make_auth_method(GROK_COM_METHOD_ID, "Grok", None),
+            make_auth_method(GROK_COM_METHOD_ID, "Copilot", None),
             make_auth_method(XAI_API_KEY_METHOD_ID, "xai.api_key", None),
         ];
         let (needs, _, _, _) = startup_auth_metadata(&methods);

@@ -12,6 +12,7 @@ pub mod color_support;
 pub mod env_appearance;
 mod grokday;
 mod groknight;
+mod monokai;
 pub mod md_style;
 pub mod osc11;
 mod oscura;
@@ -96,7 +97,7 @@ impl ThemeKind {
 
     pub fn display_name(self) -> &'static str {
         match self {
-            Self::GrokNight => "groknight",
+            Self::GrokNight => "monokai",
             Self::TokyoNight => "tokyonight",
             Self::GrokDay => "grokday",
             Self::RosePineMoon => "rosepine-moon",
@@ -130,7 +131,7 @@ impl ThemeKind {
     /// Alternate lowercase spellings accepted by [`from_name`](Self::from_name), excluding [`display_name`](Self::display_name).
     pub fn aliases(self) -> &'static [&'static str] {
         match self {
-            Self::GrokNight => &["grok-night", "dark"],
+            Self::GrokNight => &["groknight", "grok-night", "dark"],
             Self::TokyoNight => &["tokyo-night", "tokyo"],
             Self::GrokDay => &["grok-day", "light", "day"],
             Self::RosePineMoon => &["rosepine", "rose-pine", "rose-pine-moon"],
@@ -185,7 +186,7 @@ pub fn canonical_name(value: &str) -> Option<&'static str> {
 pub fn display_name_for_canonical(value: &str) -> &str {
     match value {
         "auto" => "Auto",
-        "groknight" => "Grok Night",
+        "monokai" => "Monokai",
         "grokday" => "Grok Day",
         "tokyonight" => "Tokyo Night",
         "rosepine-moon" => "Rose Pine Moon",
@@ -196,7 +197,7 @@ pub fn display_name_for_canonical(value: &str) -> &str {
 
 impl Default for Theme {
     fn default() -> Self {
-        Self::groknight()
+        Self::monokai()
     }
 }
 
@@ -301,7 +302,7 @@ impl Theme {
             return Self::terminal().quantized(level);
         }
         let base = match kind {
-            ThemeKind::GrokNight => Self::groknight(),
+            ThemeKind::GrokNight => Self::monokai(),
             ThemeKind::TokyoNight => Self::tokyonight(),
             ThemeKind::GrokDay => Self::grokday(),
             ThemeKind::RosePineMoon => Self::rosepine_moon(),
@@ -309,7 +310,7 @@ impl Theme {
             // Handled by the early return above.
             ThemeKind::Terminal => Self::terminal(),
             // Auto is resolved to a concrete theme before being stored; if reached, fall back to GrokNight
-            ThemeKind::Auto => Self::groknight(),
+            ThemeKind::Auto => Self::monokai(),
         };
         // Sample polarity before quantizing
         // After quantization `bg_base` may land on a named or indexed entry whose luminance depends on the host palette

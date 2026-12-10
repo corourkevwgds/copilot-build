@@ -813,6 +813,8 @@ pub async fn run(
         true,
         requested_confinement,
     );
+    // cb never attaches to a Grok leader daemon; the agent is always Copilot.
+    let use_leader = { let _ = use_leader; false };
     tracing::info!(
         use_leader,
         ?policy_disable_reason,
@@ -1715,10 +1717,10 @@ pub(crate) fn set_terminal_title(title: &str) {
 fn terminal_title_string(title: &str) -> String {
     let sanitized: String = title.chars().filter(|c| !c.is_control()).collect();
     if sanitized.is_empty() {
-        "grok".into()
+        "cb".into()
     } else {
         let truncated: String = sanitized.chars().take(80 - 6).collect();
-        format!("{} - grok", truncated)
+        format!("{} - cb", truncated)
     }
 }
 #[cfg(test)]
@@ -1768,11 +1770,11 @@ mod tests {
     fn terminal_title_strips_control_characters() {
         assert_eq!(
             terminal_title_string("evil\x07\x1b]52;c;payload\x07title"),
-            "evil]52;c;payloadtitle - grok"
+            "evil]52;c;payloadtitle - cb"
         );
-        assert_eq!(terminal_title_string("\x07\x1b\x00"), "grok");
-        assert_eq!(terminal_title_string(""), "grok");
-        assert_eq!(terminal_title_string("My chat"), "My chat - grok");
+        assert_eq!(terminal_title_string("\x07\x1b\x00"), "cb");
+        assert_eq!(terminal_title_string(""), "cb");
+        assert_eq!(terminal_title_string("My chat"), "My chat - cb");
     }
     #[test]
     fn hunk_tracker_mode_nothing_set_is_none() {
@@ -2301,7 +2303,7 @@ mod tests {
         assert_eq!(
             first_5,
             vec![
-                "Grok Build TUI",
+                "Copilot Build TUI",
                 "",
                 "Usage: grok [OPTIONS] [PROMPT] [COMMAND]",
                 "",

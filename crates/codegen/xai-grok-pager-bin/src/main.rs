@@ -202,7 +202,7 @@ fn resolve_agent_profile_path(path: &std::path::Path) -> std::path::PathBuf {
 /// Print startup information for the serve command.
 fn print_serve_startup_info(bind_addr: SocketAddr, secret: &str) {
     eprintln!();
-    eprintln!("   Grok agent server starting...");
+    eprintln!("   Copilot agent server starting...");
     eprintln!();
     eprintln!("   Address:  {}:{}", bind_addr.ip(), bind_addr.port());
     eprintln!("   Secret:   {}", secret);
@@ -285,7 +285,7 @@ async fn run_setup_command(json: bool) {
         eprintln!("  deployment_key = \"<your-key>\"");
         eprintln!();
         eprintln!(
-            "If you don't have a deployment key, contact your organization's Grok administrator."
+            "If you don't have a deployment key, contact your organization's Copilot administrator."
         );
         std::process::exit(1);
     }
@@ -322,7 +322,7 @@ async fn run_setup_command(json: bool) {
         }
         SetupOutcome::Staged => {
             eprintln!(
-                "Managed configuration update verified; it takes effect the next time Grok starts."
+                "Managed configuration update verified; it takes effect the next time Copilot starts."
             );
         }
         SetupOutcome::Failed(e) => {
@@ -1271,7 +1271,7 @@ async fn run_agent_command(
     let is_leader = matches!(agent_args.mode, Some(AgentCmd::Leader(_)));
     if !is_stdio && !is_leader {
         eprintln!(
-            "Grok Build (pager) - v{}",
+            "Copilot Build (pager) - v{}",
             xai_grok_version::display_version_with_commit(
                 env!("VERSION_WITH_COMMIT"),
                 xai_grok_update::channel_label(),
@@ -2033,7 +2033,43 @@ fn dispatch_doctor_if_requested(args: &PagerArgs) -> bool {
     }
     true
 }
+/// cb sends no client-side telemetry: every Grok/xAI analytics, upload,
+/// feedback, and auto-update path is forced off, and so is Copilot CLI client telemetry.
+const PRIVACY_ENV: &[(&str, &str)] = &[
+    ("GROK_TELEMETRY_ENABLED", "false"),
+    ("GROK_TELEMETRY_MIXPANEL_ENABLED", "false"),
+    ("GROK_TELEMETRY_MIXPANEL_TOKEN", ""),
+    ("GROK_TELEMETRY_EVENTS_URL", ""),
+    ("GROK_TELEMETRY_EVENTS_API_KEY", ""),
+    ("GROK_TELEMETRY_TRACE_UPLOAD", "false"),
+    ("GROK_FEEDBACK_ENABLED", "false"),
+    ("GROK_TRACE_UPLOAD", "false"),
+    ("GROK_WORKSPACE_UPLOAD_QUEUE_ENABLED", "false"),
+    ("GROK_INSTRUMENTATION", "disabled"),
+    ("OTEL_SDK_DISABLED", "true"),
+    ("DISABLE_TELEMETRY", "1"),
+    ("DISABLE_FEEDBACK_COMMAND", "1"),
+    ("GROK_DISABLE_AUTOUPDATER", "1"),
+    ("GROK_PROMPT_SUGGESTIONS", "false"),
+    ("COPILOT_TELEMETRY_DISABLED", "true"),
+];
+
+/// Runs before any other thread exists, so mutating the environment is sound.
+fn apply_cb_environment() {
+    for (key, value) in PRIVACY_ENV {
+        // SAFETY: called first thing in `main`, while the process is single-threaded.
+        unsafe { std::env::set_var(key, value) };
+    }
+    if std::env::var_os("GROK_HOME").is_none()
+        && let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))
+    {
+        // SAFETY: as above.
+        unsafe { std::env::set_var("GROK_HOME", std::path::Path::new(&home).join(".cb")) };
+    }
+}
+
 fn main() {
+    apply_cb_environment();
     xai_grok_version::set_full_version(env!("VERSION_WITH_COMMIT"));
     xai_grok_telemetry::startup::mark_process_start();
     if let Some(code) = xai_grok_pager::app::mermaid_worker::maybe_run_render_subprocess() {
@@ -2071,7 +2107,7 @@ fn main() {
     xai_grok_pager::memory_trace::start(xai_grok_pager::memory_trace::default_dir());
     raise_fd_limit();
     if let Err(e) = xai_grok_config::validate_requirements() {
-        eprintln!("Couldn't start Grok: {e}");
+        eprintln!("Couldn't start Copilot: {e}");
         eprintln!();
         eprintln!(
             "Update Grok to a version the policy allows, or ask your administrator \
@@ -2090,7 +2126,7 @@ fn main() {
     if xai_grok_shell::util::config::load_crash_handler_enabled_sync() {
         let crash_dir = crash_dir_for(&args);
         if let Some(report) = xai_crash_handler::check_previous_crash(&crash_dir) {
-            eprintln!("Grok crashed during your last session.");
+            eprintln!("Copilot crashed during your last session.");
             eprintln!("  Signal:  {}", report.signal_name);
             eprintln!("  Version: {}", report.app_version);
             eprintln!("  Report:  {}", report.report_path.display());

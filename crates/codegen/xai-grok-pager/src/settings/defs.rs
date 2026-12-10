@@ -34,9 +34,9 @@ const THEME_CHOICES: &[EnumChoice] = &[
         description: "Follow system dark/light appearance.",
     },
     EnumChoice {
-        canonical: "groknight",
-        display: "Grok Night",
-        description: "Neutral dark with magenta accent.",
+        canonical: "monokai",
+        display: "Monokai",
+        description: "Classic Monokai dark palette (default)."
     },
     EnumChoice {
         canonical: "grokday",
@@ -422,9 +422,9 @@ const VOICE_STT_LANGUAGE_CHOICES: &[EnumChoice] = &[
 /// There is no dark/light filtering: the user can pair any theme with any system-appearance bucket.
 const CONCRETE_THEME_CHOICES: &[EnumChoice] = &[
     EnumChoice {
-        canonical: "groknight",
-        display: "Grok Night",
-        description: "Neutral dark with magenta accent.",
+        canonical: "monokai",
+        display: "Monokai",
+        description: "Classic Monokai dark palette (default)."
     },
     EnumChoice {
         canonical: "grokday",
@@ -700,8 +700,8 @@ pub fn default_settings() -> Vec<SettingMeta> {
                 "light",
             ],
             kind: SettingKind::Enum {
-                // `Option<String>`: `None` resolves to "groknight"
-                default: "groknight",
+                // `Option<String>`: `None` resolves to "monokai"
+                default: "monokai",
                 choices: THEME_CHOICES,
                 supports_preview: true,
             },
@@ -716,8 +716,8 @@ pub fn default_settings() -> Vec<SettingMeta> {
             description: "Theme to use when the system is in dark mode (only with theme=auto).",
             keywords: &["auto", "dark", "theme", "system", "appearance", "night"],
             kind: SettingKind::Enum {
-                // `Option<String>`: `None` falls back to "groknight"
-                default: "groknight",
+                // `Option<String>`: `None` falls back to "monokai"
+                default: "monokai",
                 choices: CONCRETE_THEME_CHOICES,
                 supports_preview: true,
             },

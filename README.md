@@ -20,6 +20,31 @@ cb
 
 Building from source needs Rust and `protoc` (`brew install protobuf`).
 
+### Commands and Copilot features
+
+`cb` keeps Grok Build's TUI and workflows. Grok features run through their Copilot equivalents:
+
+| In `cb` | Backed by |
+| --- | --- |
+| `/login`, `/logout` | `copilot login` (TUI suspends while it runs) and ACP logout |
+| `/model`, `/compact`, `/memory`, `/usage`, `/share`, `/skills`, `/mcp`, `/plugin` | Copilot's own slash commands |
+| `/agent [name]` (aliases `/agents`, `/personas`) | Copilot custom agents (`.github/agents`, `.claude/agents`, `~/.copilot/agents`) |
+| `/marketplace …` | `copilot plugin …`, e.g. `/marketplace install name@marketplace` or `owner/repo:path` |
+| `/marketplace install claude:<plugin>` | Installs `<plugin>` from `anthropics/claude-plugins-official` |
+| `/recap` | Asks Copilot to summarize the session |
+| `/theme` | `monokai` (default), `grokday`, `tokyonight`, `rosepine-moon`, `oscura-midnight`, `terminal` |
+
+Commands that only work with xAI services (voice, imagine, workflows, feedback, release notes) are hidden.
+
+### Claude Code compatibility
+
+Copilot loads Claude Code project files, so they work in `cb`: `CLAUDE.md`, `.claude/skills/`, `.claude/commands/` (as skills), `.claude/agents/`, and `.mcp.json` (only in folders listed in `trustedFolders` in `~/.copilot/config.json`). Installed plugin skills show up in the slash menu as `/<plugin>:<skill>`.
+
+Known gaps:
+
+- Personal `~/.claude/skills` and `~/.claude/agents` aren't loaded.
+- Copilot rejects the official Claude marketplace as a whole. Install its plugins one at a time with `claude:<plugin>`.
+
 The rest of this README describes the upstream Grok Build source snapshot.
 
 <div align="center">

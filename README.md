@@ -12,6 +12,7 @@ This fork runs the Grok Build terminal UI as **`cb`**, backed by **GitHub Copilo
 ```sh
 brew install --cask copilot-cli && copilot login
 brew tap corourkevwgds/copilot-build https://github.com/corourkevwgds/copilot-build
+brew trust corourkevwgds/copilot-build
 brew install --HEAD corourkevwgds/copilot-build/cb
 # or from a checkout: cargo install --locked --path crates/codegen/xai-grok-pager-bin
 cb

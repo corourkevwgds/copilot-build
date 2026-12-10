@@ -71,10 +71,48 @@ pub mod workflow;
 pub mod workflows;
 use super::command::SlashCommand;
 use std::sync::Arc;
+/// Commands that only work against Grok/xAI services; cb (backed by GitHub Copilot) does not offer them.
+pub const GROK_ONLY_COMMANDS: &[&str] = &[
+    "share",
+    "usage",
+    "release-notes",
+    "announcements",
+    "feedback",
+    "privacy",
+    "login",
+    "logout",
+    "memory",
+    "flush",
+    "dream",
+    "recap",
+    "marketplace",
+    "personas",
+    "config-agents",
+    "gboom",
+    "voice",
+    "workflows",
+    "workflow",
+    "imagine",
+    "imagine-video",
+];
 /// All pager-local builtin commands, in menu order: this vec breaks ties after MRU recency and tags, so moving an entry moves it in the menu.
 ///
 /// This is the single source of truth for the builtin command set. The registry is constructed from this list.
 pub fn builtin_commands() -> Vec<Arc<dyn SlashCommand>> {
+    // Unit tests exercise every upstream command, so only shipped builds drop the Grok-only ones.
+    if cfg!(test) {
+        all_builtin_commands()
+    } else {
+        copilot_builtin_commands()
+    }
+}
+fn copilot_builtin_commands() -> Vec<Arc<dyn SlashCommand>> {
+    all_builtin_commands()
+        .into_iter()
+        .filter(|cmd| !GROK_ONLY_COMMANDS.contains(&cmd.name()))
+        .collect()
+}
+fn all_builtin_commands() -> Vec<Arc<dyn SlashCommand>> {
     vec![
         // The rows the dropdown shows before it scrolls.
         Arc::new(tutorial::TutorialCommand),
@@ -212,6 +250,17 @@ mod tests {
                 ..crate::settings::PagerLocalSnapshot::default()
             },
         }
+    }
+    #[test]
+    fn copilot_build_drops_grok_only_commands() {
+        let names: Vec<String> = copilot_builtin_commands()
+            .iter()
+            .map(|c| c.name().to_string())
+            .collect();
+        for grok_only in GROK_ONLY_COMMANDS {
+            assert!(!names.iter().any(|n| n == grok_only), "/{grok_only} still offered");
+        }
+        assert!(names.iter().any(|n| n == "model"));
     }
     #[test]
     fn builtin_registry_lookup_by_canonical() {

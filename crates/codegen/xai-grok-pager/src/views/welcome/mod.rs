@@ -1767,7 +1767,8 @@ fn render_welcome_done(
         0
     };
     // Changelog is reachable via this menu row (ctrl+l). Show from the first frame so the menu doesn't shift while the CDN fetch completes.
-    let show_changelog_action = p.has_access && !show_picker;
+    // cb has no changelog source, so the row is never offered.
+    let show_changelog_action = false;
 
     let gate_menu;
     let owned_menu;

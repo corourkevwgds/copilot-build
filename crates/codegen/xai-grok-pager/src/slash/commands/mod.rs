@@ -8,6 +8,8 @@ pub mod compact;
 pub mod compact_mode;
 pub mod config_agents;
 pub mod context;
+pub mod copilot_agent;
+pub mod copilot_marketplace;
 pub mod context_window;
 pub mod copy;
 pub mod dashboard;
@@ -72,6 +74,7 @@ pub mod workflows;
 use super::command::SlashCommand;
 use std::sync::Arc;
 /// Commands that only work against Grok/xAI services; cb (backed by GitHub Copilot) does not offer them.
+/// Hiding a builtin also lets the Copilot agent's own command of that name through (`/usage`, `/memory`, `/share`, `/plugin`, `/skills`).
 pub const GROK_ONLY_COMMANDS: &[&str] = &[
     "share",
     "usage",
@@ -79,13 +82,14 @@ pub const GROK_ONLY_COMMANDS: &[&str] = &[
     "announcements",
     "feedback",
     "privacy",
-    "login",
-    "logout",
     "memory",
     "flush",
     "dream",
-    "recap",
     "marketplace",
+    "plugins",
+    "skills",
+    "hooks",
+    "mcps",
     "personas",
     "config-agents",
     "gboom",
@@ -110,6 +114,10 @@ fn copilot_builtin_commands() -> Vec<Arc<dyn SlashCommand>> {
     all_builtin_commands()
         .into_iter()
         .filter(|cmd| !GROK_ONLY_COMMANDS.contains(&cmd.name()))
+        .chain([
+            Arc::new(copilot_agent::CopilotAgentCommand) as Arc<dyn SlashCommand>,
+            Arc::new(copilot_marketplace::CopilotMarketplaceCommand),
+        ])
         .collect()
 }
 fn all_builtin_commands() -> Vec<Arc<dyn SlashCommand>> {
@@ -257,10 +265,13 @@ mod tests {
             .iter()
             .map(|c| c.name().to_string())
             .collect();
-        for grok_only in GROK_ONLY_COMMANDS {
+        for grok_only in GROK_ONLY_COMMANDS.iter().filter(|n| **n != "marketplace") {
             assert!(!names.iter().any(|n| n == grok_only), "/{grok_only} still offered");
         }
+        assert_eq!(names.iter().filter(|n| *n == "marketplace").count(), 1);
         assert!(names.iter().any(|n| n == "model"));
+        assert!(names.iter().any(|n| n == "agent"));
+        assert!(names.iter().any(|n| n == "recap"));
     }
     #[test]
     fn builtin_registry_lookup_by_canonical() {

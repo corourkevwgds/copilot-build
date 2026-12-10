@@ -2100,6 +2100,31 @@ pub(crate) fn execute(
                     }
                 });
         }
+        Effect::SetSessionConfigOption {
+            agent_id,
+            session_id,
+            config_id,
+            value,
+            label,
+        } => {
+            let tx = acp_tx.clone();
+            tasks.spawn(async move {
+                let req = acp::SetSessionConfigOptionRequest::new(
+                    session_id,
+                    config_id,
+                    acp::SessionConfigValueId::new(value),
+                );
+                let result = acp_send(req, &tx)
+                    .await
+                    .map(|_| ())
+                    .map_err(|e| sanitize_user_error(&e.to_string()));
+                TaskResult::SessionConfigOptionSet {
+                    agent_id,
+                    label,
+                    result,
+                }
+            });
+        }
         Effect::FetchChangelog => {
             // cb: no remote changelog (it is Grok Build's, served by xAI).
             tasks.spawn(async move {

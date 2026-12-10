@@ -98,6 +98,7 @@ pub async fn connect_copilot(
                 line = lines.next_line() => match line {
                     Ok(Some(line)) if line.trim().is_empty() => {}
                     Ok(Some(line)) => {
+                        record_session_config(&line);
                         if from_agent_tx.send(line).is_err() {
                             break;
                         }
@@ -136,4 +137,113 @@ pub async fn connect_copilot(
         location: AgentLocation::Thread(bridge.thread_handle),
     };
     super::initialize_connection(endpoint, &flags, auth_manager).await
+}
+
+/// Whether `method` is a terminal sign-in (`_meta["terminal-auth"]`), as the Copilot CLI advertises `copilot login`.
+pub fn is_terminal_auth(method: &agent_client_protocol::AuthMethod) -> bool {
+    method
+        .meta()
+        .as_ref()
+        .is_some_and(|meta| meta.contains_key("terminal-auth"))
+}
+
+/// The command `/login` runs in the foreground for a terminal sign-in.
+/// The local Copilot CLI is resolved here instead of trusting a path from the agent.
+pub fn terminal_login_argv() -> Result<Vec<String>> {
+    let bin = resolve_copilot_bin()?;
+    Ok(vec![bin.to_string_lossy().into_owned(), "login".to_string()])
+}
+
+/// One choice of a Copilot `select` session option (e.g. a custom agent).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConfigChoice {
+    pub value: String,
+    pub name: String,
+    pub description: String,
+}
+
+/// Copilot's `agent` session option: the custom agents it can switch to.
+pub const AGENT_CONFIG_ID: &str = "agent";
+
+/// Latest `configOptions` seen from the agent, keyed by option id.
+/// Custom agents come from user and repository files, so they are shared by every session of this process.
+static SESSION_CONFIG: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<String, serde_json::Value>>,
+> = std::sync::LazyLock::new(Default::default);
+
+/// Captures `configOptions` from `session/new`/`session/load` responses and `config_option_update` notifications.
+fn record_session_config(line: &str) {
+    if !line.contains("configOptions") {
+        return;
+    }
+    let Ok(message) = serde_json::from_str::<serde_json::Value>(line) else {
+        return;
+    };
+    let options = message
+        .pointer("/result/configOptions")
+        .or_else(|| message.pointer("/params/update/configOptions"));
+    let Some(serde_json::Value::Array(options)) = options else {
+        return;
+    };
+    let Ok(mut config) = SESSION_CONFIG.lock() else {
+        return;
+    };
+    for option in options {
+        if let Some(id) = option.get("id").and_then(|v| v.as_str()) {
+            config.insert(id.to_string(), option.clone());
+        }
+    }
+}
+
+/// Current value and choices of a `select` session option, if the agent advertised it.
+pub fn config_choices(config_id: &str) -> Option<(String, Vec<ConfigChoice>)> {
+    let config = SESSION_CONFIG.lock().ok()?;
+    let option = config.get(config_id)?;
+    let current = option
+        .get("currentValue")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default()
+        .to_string();
+    let text = |v: &serde_json::Value, key: &str| {
+        v.get(key).and_then(|s| s.as_str()).unwrap_or_default().to_string()
+    };
+    let choices = option
+        .get("options")?
+        .as_array()?
+        .iter()
+        .flat_map(|entry| match entry.get("options").and_then(|o| o.as_array()) {
+            // Grouped options carry their choices one level down.
+            Some(group) => group.clone(),
+            None => vec![entry.clone()],
+        })
+        .map(|choice| ConfigChoice {
+            value: text(&choice, "value"),
+            name: text(&choice, "name"),
+            description: text(&choice, "description"),
+        })
+        .collect();
+    Some((current, choices))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn records_agent_choices_from_session_new_and_updates() {
+        record_session_config(
+            r#"{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s1","configOptions":[{"id":"agent","name":"Agent","type":"select","currentValue":"","options":[{"value":"","name":"Default"},{"value":"backend","name":"backend","description":"Backend specialist"}]}]}}"#,
+        );
+        let (current, choices) = config_choices(AGENT_CONFIG_ID).expect("agent option");
+        assert_eq!(current, "");
+        assert_eq!(choices.len(), 2);
+        assert_eq!(choices[1].value, "backend");
+        assert_eq!(choices[1].description, "Backend specialist");
+
+        record_session_config(
+            r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"config_option_update","configOptions":[{"id":"agent","currentValue":"backend","options":[{"value":"backend","name":"backend"}]}]}}}"#,
+        );
+        let (current, _) = config_choices(AGENT_CONFIG_ID).expect("agent option");
+        assert_eq!(current, "backend");
+    }
 }

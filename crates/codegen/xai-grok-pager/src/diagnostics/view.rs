@@ -463,7 +463,7 @@ fn clipboard_findings(
             FindingDisposition::Recommendation,
             "iTerm2 may block OSC 52 clipboard access",
             "In iTerm2, open Settings → General → Selection and turn on “Applications in \
-             terminal may access clipboard.” Grok can't read this setting, so check it there if \
+             terminal may access clipboard.” Copilot can't read this setting, so check it there if \
              copies don't paste.",
         ));
     }
@@ -495,7 +495,7 @@ fn newline_finding(facts: &DiagnosticFacts) -> Option<DiagnosticFinding> {
         NewlineFact::NoKittyKeyboardProtocol => (
             "Shift+Enter can't insert a newline because the keyboard protocol is unavailable",
             "Use Alt+Enter to insert a newline. If your terminal supports the Kitty keyboard \
-             protocol, enable it and restart Grok."
+             protocol, enable it and restart Copilot."
                 .to_owned(),
         ),
     };

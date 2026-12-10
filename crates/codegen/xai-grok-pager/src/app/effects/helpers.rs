@@ -802,6 +802,15 @@ pub(super) fn count_chat_history_stats(history_path: &Path) -> (usize, usize) {
     (turn_count, tool_call_count)
 }
 pub(super) async fn send_logout(tx: &AcpAgentTx) {
+    // Standard ACP logout (Copilot); fall back to the legacy extension for agents without it.
+    match acp_send(acp::LogoutRequest::new(), tx).await {
+        Ok(_) => return,
+        Err(e) if e.code != acp::ErrorCode::MethodNotFound => {
+            tracing::warn!(error = %e, "logout failed");
+            return;
+        }
+        Err(_) => {}
+    }
     let req = acp::ExtRequest::new(
         "x.ai/auth/logout",
         serde_json::value::to_raw_value(&serde_json::json!({}))

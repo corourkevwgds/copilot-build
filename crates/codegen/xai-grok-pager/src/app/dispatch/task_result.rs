@@ -976,6 +976,19 @@ pub(super) fn dispatch_task_result(result: TaskResult, app: &mut AppView) -> Vec
             MemoryCommandKind::Dream,
             result.map(|r| (r.summary(), r.succeeded())),
         ),
+        TaskResult::SessionConfigOptionSet {
+            agent_id,
+            label,
+            result,
+        } => {
+            if let Some(agent) = app.agents.get_mut(&agent_id) {
+                match result {
+                    Ok(()) => agent.show_toast(&label),
+                    Err(error) => agent.show_toast(&error),
+                }
+            }
+            vec![]
+        }
         TaskResult::SwitchModelComplete {
             agent_id,
             choice,

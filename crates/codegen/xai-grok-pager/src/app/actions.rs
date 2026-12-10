@@ -939,6 +939,16 @@ pub enum Action {
     OpenMemoryModal,
     /// Open the hidden `/gboom` easter egg (DOOM-style raycaster modal).
     OpenGboom,
+    /// Authenticate once a terminal sign-in (`copilot login`) has exited.
+    LoginAfterTerminalAuth,
+    /// Run the Copilot CLI with these arguments in the foreground (e.g. `plugin marketplace list`).
+    RunCopilotCli(Vec<String>),
+    /// Set an agent `select` session option (Copilot's custom `agent`) on the active session.
+    SetSessionConfigOption {
+        config_id: String,
+        value: String,
+        label: String,
+    },
     /// Suspend the TUI and open a configuration file in `$EDITOR`.
     SuspendForEditor {
         path: std::path::PathBuf,
@@ -1406,8 +1416,24 @@ pub enum AfterSessionDelete {
 }
 /// Async side effect produced by [`super::dispatch::dispatch`].
 /// The event loop spawns these into a `JoinSet`; completions come back through [`TaskResult`] as `Action::TaskComplete`.
+/// A foreground command run with the TUI suspended (see `AppView::pending_terminal_command`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TerminalCommand {
+    pub argv: Vec<String>,
+    /// Wait for Enter before returning, so the command's output stays readable.
+    pub pause: bool,
+}
+
 #[derive(Debug)]
 pub enum Effect {
+    /// `session/set_config_option` on the agent.
+    SetSessionConfigOption {
+        agent_id: AgentId,
+        session_id: acp::SessionId,
+        config_id: String,
+        value: String,
+        label: String,
+    },
     /// Run a `command` status line.
     RunStatusLineCommand(StatusLineRun),
     /// Create a new ACP session.
@@ -2676,6 +2702,12 @@ pub enum TaskResult {
         error: String,
     },
     /// Model switch completed (effort, if any, was applied in the same request).
+    /// A `session/set_config_option` finished.
+    SessionConfigOptionSet {
+        agent_id: AgentId,
+        label: String,
+        result: Result<(), String>,
+    },
     SwitchModelComplete {
         agent_id: AgentId,
         choice: ModelChoice,

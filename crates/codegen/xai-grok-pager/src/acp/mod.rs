@@ -597,9 +597,9 @@ pub fn startup_auth_metadata(
 pub fn find_interactive_login_method(
     auth_methods: &[acp::AuthMethod],
 ) -> (Option<String>, Option<acp::AuthMethodId>, AuthStartMode) {
-    let interactive = auth_methods
-        .iter()
-        .find(|m| AuthMethodKind::from_id(m.id()).needs_interactive_login());
+    let interactive = auth_methods.iter().find(|m| {
+        AuthMethodKind::from_id(m.id()).needs_interactive_login() || copilot::is_terminal_auth(m)
+    });
     match interactive {
         Some(method) => {
             let is_provider = method

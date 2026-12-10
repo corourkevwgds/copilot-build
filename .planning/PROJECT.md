@@ -43,6 +43,7 @@ Existing capabilities identified from the codebase map; none are yet verified wi
 
 ## Constraints
 
+- **Grok Build parity (guiding principle):** `cb` must look and function like Grok Build — same full-screen TUI, layout, commands, and workflows — with only the backend swapped to GitHub Copilot (plus Monokai theme and Copilot branding). Every Grok feature is kept working via a Copilot equivalent where one exists; hiding a feature is a last resort and must be recorded here.
 - **Authentication and billing:** Use the user's existing GitHub Copilot subscription via documented, supported interfaces; honor account and service policies.
 - **Privacy:** No client analytics, crash reports, feedback uploads, trace exports, or other telemetry from the app or its Copilot runtime. Allow only traffic required for authentication and requested Copilot operations. Block release if telemetry cannot be disabled and verified.
 - **Permissions:** Require explicit approval before applying a local edit; a denial must leave the workspace unchanged by the proposed action.

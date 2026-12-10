@@ -771,11 +771,12 @@ fn run_pending_suspends(
 ) -> anyhow::Result<()> {
     let editor_pending = app.pending_editor.is_some();
     let pager_pending = app.pending_pager_path.is_some();
+    let command_pending = app.pending_terminal_command.is_some();
     suspend_wait_reports.reset_missing(editor_pending, pager_pending);
     if !suspend_retry_ready(*suspend_retry_after, Instant::now()) {
         return Ok(());
     }
-    if !editor_pending && !pager_pending {
+    if !editor_pending && !pager_pending && !command_pending {
         *suspend_retry_after = None;
         return Ok(());
     }
@@ -903,6 +904,41 @@ fn run_pending_suspends(
         restore_after_child(terminal, app.screen_mode, moved_cursor);
         presenter.request_presentation(app, terminal, true);
         suspend_wait_reports.pager_reported = false;
+    }
+    if let Some(command) = app.pending_terminal_command.take() {
+        let moved_cursor = match suspend_for_child(
+            app.screen_mode,
+            terminal,
+            input_paused,
+            reader_parked,
+            input_rx,
+            || {
+                if let Some((program, args)) = command.argv.split_first()
+                    && let Err(error) = std::process::Command::new(program).args(args).status()
+                {
+                    eprintln!("cb: could not run {program}: {error}");
+                }
+                if command.pause {
+                    eprint!("\nPress Enter to return to cb...");
+                    let mut line = String::new();
+                    let _ = std::io::stdin().read_line(&mut line);
+                }
+            },
+        ) {
+            Ok(moved_cursor) => moved_cursor,
+            Err(error) if error.kind() == std::io::ErrorKind::TimedOut => {
+                requeue_after_suspend_timeout(&mut app.pending_terminal_command, command);
+                defer_suspend_retry(
+                    suspend_retry_after,
+                    &mut suspend_wait_reports.editor_reported,
+                    Instant::now(),
+                );
+                return Ok(());
+            }
+            Err(error) => return Err(error.into()),
+        };
+        restore_after_child(terminal, app.screen_mode, moved_cursor);
+        presenter.request_presentation(app, terminal, true);
     }
     Ok(())
 }
@@ -1229,7 +1265,9 @@ pub(crate) async fn run(
         })
         .unwrap_or(true);
     app.cancel_rewind_enabled = connection.cancel_rewind_enabled;
-    apply_session_recap_available(&mut app, connection.session_recap_available);
+    app.recap_via_prompt = !connection.is_grok_shell;
+    let recap_available = connection.session_recap_available || app.recap_via_prompt;
+    apply_session_recap_available(&mut app, recap_available);
     app.shell_feedback_trace_offer = connection.feedback_trace_offer;
     app.auth_methods = connection.auth_methods.clone();
     let force_login = args.force_login && !connection.auth_methods.is_empty();
@@ -1921,6 +1959,14 @@ pub(crate) async fn run(
             flush_pending_stall(&mut stall_rollup);
             return Err(e);
         }
+        if app.pending_terminal_command.is_none()
+            && let Some(action) = app.after_terminal_command.take()
+        {
+            let effs = dispatch::dispatch(action, &mut app);
+            if process_effects(effs, &mut tasks, &mut app, &progress_tx) {
+                break;
+            }
+        }
         if run_pending_mode_switch(
             &mut app,
             terminal,
@@ -2039,7 +2085,7 @@ pub(crate) async fn run(
                 None => std::future::pending().await,
             }
         };
-        let suspend_retry_at = if app.pending_editor.is_some() || app.pending_pager_path.is_some() {
+        let suspend_retry_at = if tty_suspend_armed(&app) {
             suspend_retry_after
         } else {
             None
@@ -3158,7 +3204,9 @@ struct RoutedInputEvent {
     is_startup_replay: bool,
 }
 fn tty_suspend_armed(app: &AppView) -> bool {
-    app.pending_editor.is_some() || app.pending_pager_path.is_some()
+    app.pending_editor.is_some()
+        || app.pending_pager_path.is_some()
+        || app.pending_terminal_command.is_some()
 }
 fn normalize_input_event(
     timed: TimedInputEvent,

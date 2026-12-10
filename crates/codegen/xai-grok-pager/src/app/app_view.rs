@@ -651,6 +651,8 @@ pub struct AppView {
     /// Resolved by the shell and advertised on ACP initialize (`sessionRecap`).
     /// When false, the pager must not request recaps (zero `x.ai/recap` traffic).
     pub session_recap_available: bool,
+    /// The agent has no `x.ai/recap`; `/recap` sends a literal summary prompt instead (Copilot).
+    pub recap_via_prompt: bool,
     /// Shell-advertised eligibility for the `/feedback` trace-upload offer, exactly as received (initialize meta / auth-meta refreshes).
     /// Read it through [`Self::feedback_trace_offer`], which subtracts the latch.
     pub shell_feedback_trace_offer: bool,
@@ -687,6 +689,10 @@ pub struct AppView {
     /// Set by `Action::OpenTranscriptPager` (`/transcript`).
     /// Consumed by the event loop, which suspends the inline TUI, spawns the pager, then restores and deletes the temp file.
     pub pending_pager_path: Option<std::path::PathBuf>,
+    /// A foreground command (e.g. `copilot login`) to run with the TUI suspended.
+    pub(crate) pending_terminal_command: Option<crate::app::actions::TerminalCommand>,
+    /// Dispatched once [`pending_terminal_command`](Self::pending_terminal_command) has exited.
+    pub(crate) after_terminal_command: Option<crate::app::actions::Action>,
     /// Whether [`pending_pager_path`](Self::pending_pager_path) holds an ANSI-colored file (the minimal "full view" transcript).
     /// When true the event loop ensures the pager renders raw control codes (`less -R`) so the colors show instead of literal escapes.
     /// Plain-text transcripts (`/export` markdown) leave this false.
@@ -1403,6 +1409,8 @@ impl AppView {
             pending_effects: Vec::new(),
             pending_editor: None,
             pending_pager_path: None,
+            pending_terminal_command: None,
+            after_terminal_command: None,
             pending_pager_ansi: false,
             minimal_state: crate::minimal_api::MinimalState::default(),
             welcome_menu_index: None,
@@ -1586,6 +1594,7 @@ impl AppView {
             session_picker_grouped: false,
             cancel_rewind_enabled: true,
             session_recap_available: false,
+            recap_via_prompt: false,
             shell_feedback_trace_offer: false,
             feedback_trace_choice_latched: false,
             tutorial: None,

@@ -2054,11 +2054,20 @@ const PRIVACY_ENV: &[(&str, &str)] = &[
     ("COPILOT_TELEMETRY_DISABLED", "true"),
 ];
 
+/// Client-side features Grok Build enabled through its remote rollout; cb has no remote, so default them on (user env still wins).
+const CB_FEATURE_DEFAULTS: &[(&str, &str)] = &[("GROK_TERMINAL_THEME", "true")];
+
 /// Runs before any other thread exists, so mutating the environment is sound.
 fn apply_cb_environment() {
     for (key, value) in PRIVACY_ENV {
         // SAFETY: called first thing in `main`, while the process is single-threaded.
         unsafe { std::env::set_var(key, value) };
+    }
+    for (key, value) in CB_FEATURE_DEFAULTS {
+        if std::env::var_os(key).is_none() {
+            // SAFETY: as above.
+            unsafe { std::env::set_var(key, value) };
+        }
     }
     if std::env::var_os("GROK_HOME").is_none()
         && let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))

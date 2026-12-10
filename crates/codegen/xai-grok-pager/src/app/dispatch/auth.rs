@@ -5,6 +5,7 @@ use super::queue::{maybe_drain_queue, note_peek_page_flip};
 use super::router::dispatch;
 use super::session::lifecycle::{clear_startup_actions, drain_startup_actions};
 use crate::app::actions::{Action, Effect};
+use agent_client_protocol as acp;
 use crate::app::agent::AgentId;
 use crate::app::agent_view::AgentView;
 use crate::app::app_view::{ActiveView, AppView, AuthMode, AuthState};
@@ -226,7 +227,37 @@ pub(super) fn dispatch_login(app: &mut AppView) -> Vec<Effect> {
         };
         return vec![];
     };
+    let terminal_auth = app
+        .auth_methods
+        .iter()
+        .any(|m| m.id() == &method_id && crate::acp::copilot::is_terminal_auth(m));
+    if terminal_auth {
+        match crate::acp::copilot::terminal_login_argv() {
+            Ok(argv) => {
+                app.pending_terminal_command =
+                    Some(crate::app::actions::TerminalCommand { argv, pause: false });
+                app.after_terminal_command = Some(Action::LoginAfterTerminalAuth);
+            }
+            Err(error) => {
+                app.auth_state = AuthState::Pending {
+                    error: Some(error.to_string()),
+                };
+            }
+        }
+        return vec![];
+    }
+    start_authenticate(app, method_id)
+}
 
+/// The terminal sign-in has exited; ask the agent to authenticate with the fresh credentials.
+pub(super) fn dispatch_login_after_terminal_auth(app: &mut AppView) -> Vec<Effect> {
+    match app.login_method_id.clone() {
+        Some(method_id) => start_authenticate(app, method_id),
+        None => vec![],
+    }
+}
+
+fn start_authenticate(app: &mut AppView, method_id: acp::AuthMethodId) -> Vec<Effect> {
     // Show the auth UI when triggered from inside a session
     // `show_welcome` resets ephemeral state here, covering the AuthComplete / cancel-login fallbacks too (`auth_return_view` is only ever set here)
     if !matches!(app.active_view, ActiveView::Welcome) {

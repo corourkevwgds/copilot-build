@@ -1270,6 +1270,42 @@ fn dispatch_inner(action: Action, app: &mut AppView) -> Vec<Effect> {
             vec![]
         }
         Action::Login => dispatch_login(app),
+        Action::LoginAfterTerminalAuth => super::auth::dispatch_login_after_terminal_auth(app),
+        Action::RunCopilotCli(args) => {
+            match crate::acp::copilot::resolve_copilot_bin() {
+                Ok(bin) => {
+                    let mut argv = vec![bin.to_string_lossy().into_owned()];
+                    argv.extend(args);
+                    app.pending_terminal_command =
+                        Some(crate::app::actions::TerminalCommand { argv, pause: true });
+                }
+                Err(error) => app.show_toast(&error.to_string()),
+            }
+            vec![]
+        }
+        Action::SetSessionConfigOption {
+            config_id,
+            value,
+            label,
+        } => {
+            let ActiveView::Agent(agent_id) = app.active_view else {
+                return vec![];
+            };
+            let Some(agent) = app.agents.get_mut(&agent_id) else {
+                return vec![];
+            };
+            let Some(session_id) = agent.session.session_id.clone() else {
+                agent.show_toast("Start a session first");
+                return vec![];
+            };
+            vec![Effect::SetSessionConfigOption {
+                agent_id,
+                session_id,
+                config_id,
+                value,
+                label,
+            }]
+        }
         Action::CancelLogin => dispatch_cancel_login(app),
         Action::SubmitAuthCode(code) => dispatch_submit_auth_code(app, code),
         Action::CopyAuthUrl => {

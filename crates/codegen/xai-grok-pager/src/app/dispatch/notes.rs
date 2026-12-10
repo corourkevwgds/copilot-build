@@ -1058,7 +1058,24 @@ pub(crate) fn scrollback_has_user_messages(
 /// Request a session recap.
 /// Bypasses the prompt queue, so it works even while the agent is mid-turn.
 /// The auto path is best-effort and silently no-ops without an active session.
+/// Sent as a normal prompt when the agent has no native recap (Copilot).
+pub(crate) const RECAP_PROMPT: &str = "Give me a brief recap of this session so far: what I asked for, \
+what has been done, and what is still open. Do not make any changes.";
+
 pub(super) fn dispatch_send_recap(app: &mut AppView, auto: bool) -> Vec<Effect> {
+    if app.recap_via_prompt {
+        // An automatic away-recap would spend the user's requests unprompted.
+        if auto {
+            return vec![];
+        }
+        return super::prompt::dispatch_send_prompt_inner(
+            app,
+            RECAP_PROMPT.to_string(),
+            false,
+            true,
+            false,
+        );
+    }
     let ActiveView::Agent(id) = app.active_view else {
         return vec![];
     };

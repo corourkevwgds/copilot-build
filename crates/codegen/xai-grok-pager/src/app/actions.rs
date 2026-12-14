@@ -1424,6 +1424,133 @@ pub struct TerminalCommand {
     pub pause: bool,
 }
 
+/// What a foreground Copilot command is for.
+/// The purpose travels with the request, so no detached continuation can be picked up by an unrelated child.
+#[derive(Debug, Clone)]
+pub enum ForegroundPurpose {
+    /// `copilot login`: a zero exit may start one ACP authenticate with `method_id` for this attempt.
+    Login {
+        operation: CopilotOperationId,
+        method_id: acp::AuthMethodId,
+    },
+    /// A `/marketplace` plugin command; it never touches authentication.
+    Marketplace,
+}
+
+impl ForegroundPurpose {
+    /// The login attempt this command belongs to, if any.
+    pub fn login(&self) -> Option<(&CopilotOperationId, &acp::AuthMethodId)> {
+        match self {
+            Self::Login {
+                operation,
+                method_id,
+            } => Some((operation, method_id)),
+            Self::Marketplace => None,
+        }
+    }
+}
+
+/// Weak handle to the ACP channel an operation started on; it never keeps a replaced connection alive.
+type WeakAcpAgentTx = tokio::sync::mpsc::WeakUnboundedSender<xai_acp_lib::AcpAgentMessage>;
+
+/// Identity of one Copilot foreground operation: a monotonically allocated attempt plus the ACP channel it started on.
+/// A child outcome or ACP result is attributed to an attempt only while both still match.
+#[derive(Debug, Clone)]
+pub struct CopilotOperationId {
+    attempt: u64,
+    origin: WeakAcpAgentTx,
+}
+
+impl CopilotOperationId {
+    pub fn attempt(&self) -> u64 {
+        self.attempt
+    }
+
+    /// The originating channel is still alive and is the `current` one.
+    /// An absent or unupgradable origin fails closed.
+    pub fn is_on(&self, current: &xai_acp_lib::AcpAgentTx) -> bool {
+        self.origin
+            .upgrade()
+            .is_some_and(|origin| origin.same_channel(current))
+    }
+
+    /// Same attempt, started on the same channel.
+    pub fn same_operation(&self, other: &Self) -> bool {
+        self.attempt == other.attempt
+            && match (self.origin.upgrade(), other.origin.upgrade()) {
+                (Some(a), Some(b)) => a.same_channel(&b),
+                _ => false,
+            }
+    }
+}
+
+/// An ACP authenticate issued after a successful foreground login, bound to that attempt and method.
+#[derive(Debug, Clone)]
+pub struct IssuedCopilotAuth {
+    pub operation: CopilotOperationId,
+    pub method_id: acp::AuthMethodId,
+    pub request_seq: u64,
+}
+
+/// Copilot foreground sign-in bookkeeping owned by `AppView`.
+/// `pending` is the attempt whose `copilot login` child may still report; `issued` is its ACP authenticate in flight.
+#[derive(Debug, Default)]
+pub struct CopilotLoginState {
+    next_attempt: u64,
+    pub pending: Option<CopilotOperationId>,
+    pub issued: Option<IssuedCopilotAuth>,
+}
+
+impl CopilotLoginState {
+    /// Start a new attempt on `origin`, superseding any previous attempt and issued authenticate.
+    pub fn begin(&mut self, origin: &xai_acp_lib::AcpAgentTx) -> CopilotOperationId {
+        self.next_attempt += 1;
+        let operation = CopilotOperationId {
+            attempt: self.next_attempt,
+            origin: origin.downgrade(),
+        };
+        self.pending = Some(operation.clone());
+        self.issued = None;
+        operation
+    }
+
+    /// Forget every attempt (cancel, connection loss or replacement); later outcomes become inert.
+    /// Returns the issued authenticate that was dropped, so the caller can retire its auth state.
+    pub fn invalidate(&mut self) -> Option<IssuedCopilotAuth> {
+        self.pending = None;
+        self.issued.take()
+    }
+
+    /// Whether a login child for `operation`/`method_id` is still the current, authorized attempt.
+    /// Requires the exact pending attempt, its originating channel being `current`, the method still advertised as a terminal sign-in, and account logins not withheld.
+    pub fn admits(
+        &self,
+        operation: &CopilotOperationId,
+        method_id: &acp::AuthMethodId,
+        current: &xai_acp_lib::AcpAgentTx,
+        auth_methods: &[acp::AuthMethod],
+        login_withheld: bool,
+    ) -> bool {
+        !login_withheld
+            && self
+                .pending
+                .as_ref()
+                .is_some_and(|pending| pending.same_operation(operation))
+            && operation.is_on(current)
+            && advertises_terminal_auth(auth_methods, method_id)
+    }
+}
+
+/// `method_id` is currently advertised as a terminal sign-in.
+pub fn advertises_terminal_auth(
+    auth_methods: &[acp::AuthMethod],
+    method_id: &acp::AuthMethodId,
+) -> bool {
+    auth_methods
+        .iter()
+        .any(|m| m.id() == method_id && crate::acp::copilot::is_terminal_auth(m))
+}
+
 #[derive(Debug)]
 pub enum Effect {
     /// `session/set_config_option` on the agent.
@@ -3363,5 +3490,93 @@ mod tests {
              updating the action_for_enum_commit + action_for_reset \
              dispatcher arms",
         );
+    }
+}
+
+#[cfg(test)]
+mod copilot_foreground_identity_contract {
+    use super::*;
+
+    fn terminal_method(id: &str) -> acp::AuthMethod {
+        let mut meta = serde_json::Map::new();
+        meta.insert("terminal-auth".into(), serde_json::json!({}));
+        acp::AuthMethod::Agent(
+            acp::AuthMethodAgent::new(acp::AuthMethodId::new(id), "Copilot".to_string()).meta(meta),
+        )
+    }
+
+    #[test]
+    fn retry_allocates_a_distinct_attempt_and_supersedes_the_first() {
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut state = CopilotLoginState::default();
+        let first = state.begin(&tx);
+        let second = state.begin(&tx);
+        assert_ne!(first.attempt(), second.attempt());
+        let method = acp::AuthMethodId::new("copilot-login");
+        let methods = [terminal_method("copilot-login")];
+        assert!(!state.admits(&first, &method, &tx, &methods, false));
+        assert!(state.admits(&second, &method, &tx, &methods, false));
+    }
+
+    #[test]
+    fn a_different_channel_is_rejected_even_with_the_same_method() {
+        let (origin, _origin_rx) = tokio::sync::mpsc::unbounded_channel();
+        let (replacement, _replacement_rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut state = CopilotLoginState::default();
+        let operation = state.begin(&origin);
+        let method = acp::AuthMethodId::new("copilot-login");
+        let methods = [terminal_method("copilot-login")];
+        assert!(operation.is_on(&origin));
+        assert!(!operation.is_on(&replacement));
+        assert!(!state.admits(&operation, &method, &replacement, &methods, false));
+    }
+
+    #[test]
+    fn a_dropped_origin_fails_closed() {
+        let (origin, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut state = CopilotLoginState::default();
+        let operation = state.begin(&origin);
+        let probe = origin.clone();
+        drop(origin);
+        drop(probe);
+        let (current, _current_rx) = tokio::sync::mpsc::unbounded_channel();
+        assert!(!operation.is_on(&current));
+        assert!(!operation.same_operation(&operation.clone()));
+    }
+
+    #[test]
+    fn missing_method_withheld_login_and_invalidation_are_refused() {
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut state = CopilotLoginState::default();
+        let operation = state.begin(&tx);
+        let method = acp::AuthMethodId::new("copilot-login");
+        let plain = [acp::AuthMethod::Agent(acp::AuthMethodAgent::new(
+            method.clone(),
+            "Copilot".to_string(),
+        ))];
+        assert!(!state.admits(&operation, &method, &tx, &plain, false));
+        assert!(!state.admits(&operation, &method, &tx, &[], false));
+        let methods = [terminal_method("copilot-login")];
+        assert!(!state.admits(&operation, &method, &tx, &methods, true));
+        let other = acp::AuthMethodId::new("other");
+        assert!(!state.admits(&operation, &other, &tx, &methods, false));
+        state.invalidate();
+        assert!(!state.admits(&operation, &method, &tx, &methods, false));
+    }
+
+    #[test]
+    fn marketplace_carries_no_auth_identity() {
+        let purpose = ForegroundPurpose::Marketplace;
+        assert!(purpose.login().is_none());
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut state = CopilotLoginState::default();
+        let operation = state.begin(&tx);
+        let login = ForegroundPurpose::Login {
+            operation,
+            method_id: acp::AuthMethodId::new("copilot-login"),
+        };
+        let (bound, method) = login.login().expect("login carries its attempt");
+        assert_eq!(method, &acp::AuthMethodId::new("copilot-login"));
+        assert!(bound.is_on(&tx));
     }
 }

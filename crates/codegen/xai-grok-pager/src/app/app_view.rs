@@ -693,6 +693,9 @@ pub struct AppView {
     pub(crate) pending_terminal_command: Option<crate::app::actions::TerminalCommand>,
     /// Dispatched once [`pending_terminal_command`](Self::pending_terminal_command) has exited.
     pub(crate) after_terminal_command: Option<crate::app::actions::Action>,
+    /// Copilot foreground sign-in attempt and the ACP authenticate it issued, if any.
+    /// Child outcomes and auth results are honored only for the attempt and channel recorded here.
+    pub(crate) copilot_login: crate::app::actions::CopilotLoginState,
     /// Whether [`pending_pager_path`](Self::pending_pager_path) holds an ANSI-colored file (the minimal "full view" transcript).
     /// When true the event loop ensures the pager renders raw control codes (`less -R`) so the colors show instead of literal escapes.
     /// Plain-text transcripts (`/export` markdown) leave this false.
@@ -1411,6 +1414,7 @@ impl AppView {
             pending_pager_path: None,
             pending_terminal_command: None,
             after_terminal_command: None,
+            copilot_login: Default::default(),
             pending_pager_ansi: false,
             minimal_state: crate::minimal_api::MinimalState::default(),
             welcome_menu_index: None,

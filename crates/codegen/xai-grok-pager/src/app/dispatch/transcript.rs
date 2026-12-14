@@ -790,10 +790,11 @@ pub(super) fn handle_marketplace_list_loaded(
         modal.marketplace_data = match result {
             Ok(mut response) => {
                 response.sanitize();
-                // Only default to collapsed on first load (when state is Loading).
+                // Only default to collapsed on first load (when state is Loading), and only when there are
+                // several sources: a lone marketplace opens straight to its plugins.
                 // On reloads (after install/uninstall/refresh), preserve the user's expand/collapse choices
                 let is_first_load = matches!(modal.marketplace_data, TabDataState::Loading);
-                if is_first_load {
+                if is_first_load && response.sources.len() > 1 {
                     modal.marketplace_collapsed_sources = (0..response.sources.len()).collect();
                 }
                 TabDataState::Loaded(response)

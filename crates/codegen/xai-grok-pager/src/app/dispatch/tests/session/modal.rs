@@ -425,3 +425,39 @@ fn marketplace_fetch_fires_immediately_when_idle() {
     );
     assert_eq!(count_marketplace_fetches(&effects), 1);
 }
+#[test]
+fn marketplace_first_load_expands_a_lone_source_and_collapses_several() {
+    use crate::views::extensions_modal::ExtensionsTab;
+    fn source(name: &str) -> xai_hooks_plugins_types::MarketplaceScanResult {
+        xai_hooks_plugins_types::MarketplaceScanResult {
+            source_name: name.into(),
+            source_kind: "git".into(),
+            source_url_or_path: name.into(),
+            plugins: vec![],
+            error: None,
+        }
+    }
+    for (sources, expected_collapsed) in [
+        (vec![source("a")], 0),
+        (vec![source("a"), source("b")], 2),
+    ] {
+        let mut app = test_app_with_agent();
+        let id = AgentId(0);
+        dispatch(
+            Action::OpenExtensionsModal {
+                tab: ExtensionsTab::Marketplace,
+                trigger: xai_grok_telemetry::events::ExtensionsModalTrigger::SlashCommand,
+            },
+            &mut app,
+        );
+        dispatch(
+            Action::TaskComplete(TaskResult::MarketplaceListLoaded {
+                agent_id: id,
+                result: Ok(xai_hooks_plugins_types::MarketplaceListResponse { sources }),
+            }),
+            &mut app,
+        );
+        let modal = app.agents[&id].extensions_modal.as_ref().expect("modal");
+        assert_eq!(modal.marketplace_collapsed_sources.len(), expected_collapsed);
+    }
+}

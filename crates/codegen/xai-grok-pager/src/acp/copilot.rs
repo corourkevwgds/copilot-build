@@ -25,6 +25,11 @@ pub fn copilot_args() -> Vec<&'static str> {
 
 const CONNECTOR_STARTUP_WARNING: &str = "Connected Connectors could not be loaded; existing local and self-hosted MCP servers remain available.";
 
+/// Whether `text` is exactly Copilot's connector startup warning, with or without its `Warning: ` label.
+fn is_connector_startup_warning_text(text: &str) -> bool {
+    text.strip_prefix("Warning: ").unwrap_or(text) == CONNECTOR_STARTUP_WARNING
+}
+
 /// Resolves the Copilot CLI: `$CB_COPILOT_BIN`, then `copilot` on `PATH`.
 pub fn resolve_copilot_bin() -> Result<PathBuf> {
     if let Some(explicit) = std::env::var_os(COPILOT_BIN_ENV).filter(|v| !v.is_empty()) {
@@ -179,7 +184,7 @@ fn filter_copilot_stdout_line(line: String) -> Option<String> {
                 && message
                     .pointer("/params/update/content/text")
                     .and_then(|value| value.as_str())
-                    == Some(CONNECTOR_STARTUP_WARNING)
+                    .is_some_and(is_connector_startup_warning_text)
         });
 
     if is_connector_startup_warning {
@@ -320,6 +325,9 @@ mod tests {
 
         let warning = agent_text_update(CONNECTOR_STARTUP_WARNING);
         assert_eq!(filter_copilot_stdout_line(warning), None);
+
+        let labeled = agent_text_update(&format!("Warning: {CONNECTOR_STARTUP_WARNING}"));
+        assert_eq!(filter_copilot_stdout_line(labeled), None);
 
         let ordinary = agent_text_update("Hello from Copilot.");
         assert_eq!(filter_copilot_stdout_line(ordinary.clone()), Some(ordinary));

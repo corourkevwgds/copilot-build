@@ -838,3 +838,405 @@ fn auth_complete_preserves_show_resolved_model_when_absent() {
 
     assert!(!app.show_resolved_model);
 }
+
+/// Shared fixtures for the Copilot foreground sign-in regressions: a fake channel, a terminal-auth advertisement and a canned argv.
+mod copilot_foreground {
+    use super::*;
+    use crate::app::actions::{ForegroundExit, ForegroundPurpose, TerminalCommand};
+
+    pub(super) const METHOD: &str = "copilot-login";
+
+    pub(super) fn terminal_method(id: &str) -> acp::AuthMethod {
+        let mut meta = serde_json::Map::new();
+        meta.insert("terminal-auth".into(), serde_json::json!({}));
+        acp::AuthMethod::Agent(
+            acp::AuthMethodAgent::new(acp::AuthMethodId::new(id), "Copilot".to_string()).meta(meta),
+        )
+    }
+
+    /// A session app on a fresh fake ACP channel advertising the Copilot terminal sign-in.
+    pub(super) fn app_on_fake_channel() -> (
+        AppView,
+        tokio::sync::mpsc::UnboundedReceiver<xai_acp_lib::AcpAgentMessage>,
+    ) {
+        let mut app = test_app_with_agent();
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        app.acp_tx = tx;
+        app.auth_methods = vec![terminal_method(METHOD)];
+        app.login_method_id = None;
+        (app, rx)
+    }
+
+    pub(super) fn fake_argv() -> anyhow::Result<Vec<String>> {
+        Ok(vec!["/opt/fake/copilot".to_string(), "login".to_string()])
+    }
+
+    /// `/login` as the router would run it, with the canned argv; returns the queued foreground request.
+    pub(super) fn queue_login(app: &mut AppView) -> TerminalCommand {
+        let effects = crate::app::dispatch::auth::dispatch_login_with(app, fake_argv);
+        assert!(effects.is_empty(), "the child runs first: {effects:?}");
+        app.pending_terminal_command
+            .take()
+            .expect("terminal sign-in queues a foreground command")
+    }
+
+    pub(super) fn finish(
+        app: &mut AppView,
+        command: TerminalCommand,
+        exit: ForegroundExit,
+    ) -> Vec<Effect> {
+        dispatch(Action::ForegroundCommandFinished { command, exit }, app)
+    }
+
+    pub(super) fn authenticates(effects: &[Effect]) -> usize {
+        effects
+            .iter()
+            .filter(|e| matches!(e, Effect::Authenticate { method_id, .. } if *method_id == acp::AuthMethodId::new(METHOD)))
+            .count()
+    }
+
+    pub(super) fn marketplace_command() -> TerminalCommand {
+        TerminalCommand {
+            argv: vec![
+                "/opt/fake/copilot".to_string(),
+                "plugin".to_string(),
+                "list".to_string(),
+            ],
+            pause: true,
+            purpose: ForegroundPurpose::Marketplace,
+        }
+    }
+
+    pub(super) fn toast(app: &AppView) -> Option<String> {
+        test_agent(app, AgentId(0))
+            .toast
+            .as_ref()
+            .map(|(message, _)| message.clone())
+    }
+}
+
+/// Exit matrix: only a zero exit of the current attempt starts exactly one ACP authenticate.
+mod copilot_foreground_exit_matrix {
+    use super::copilot_foreground::*;
+    use super::*;
+    use crate::app::actions::{ForegroundExit, ForegroundPurpose};
+
+    #[test]
+    fn login_queues_the_exact_argv_without_pause_and_bound_to_its_method() {
+        let (mut app, _rx) = app_on_fake_channel();
+        let command = queue_login(&mut app);
+        assert_eq!(command.argv, ["/opt/fake/copilot", "login"]);
+        assert!(!command.pause, "login does not wait for Enter");
+        let (operation, method) = command.purpose.login().expect("login purpose");
+        assert_eq!(method, &acp::AuthMethodId::new(METHOD));
+        assert!(operation.is_on(&app.acp_tx));
+        assert!(command.is_current(&app));
+        assert!(
+            matches!(app.auth_state, AuthState::Done),
+            "child exit is not authentication"
+        );
+    }
+
+    #[test]
+    fn zero_exit_starts_one_authenticate_and_binds_it() {
+        let (mut app, _rx) = app_on_fake_channel();
+        let command = queue_login(&mut app);
+        let attempt = command.purpose.login().unwrap().0.attempt();
+
+        let effects = finish(&mut app, command.clone(), ForegroundExit::Success);
+
+        assert_eq!(authenticates(&effects), 1, "{effects:?}");
+        let AuthState::Authenticating { request_seq, .. } = app.auth_state else {
+            panic!("ACP authenticate in flight, got {:?}", app.auth_state);
+        };
+        let issued = app.copilot_login.issued.as_ref().expect("issued binding");
+        assert_eq!(issued.request_seq, request_seq);
+        assert_eq!(issued.operation.attempt(), attempt);
+        assert_eq!(issued.method_id, acp::AuthMethodId::new(METHOD));
+        assert!(
+            app.copilot_login.pending.is_none(),
+            "the attempt is consumed"
+        );
+
+        // The same outcome delivered twice cannot authenticate again.
+        let again = finish(&mut app, command, ForegroundExit::Success);
+        assert_eq!(authenticates(&again), 0, "{again:?}");
+    }
+
+    #[test]
+    fn nonzero_cancel_and_spawn_failure_start_nothing_and_are_visible() {
+        for exit in [
+            ForegroundExit::Unsuccessful { code: Some(1) },
+            ForegroundExit::Unsuccessful { code: None },
+            ForegroundExit::Failed {
+                error: "No such file or directory (os error 2)".to_string(),
+            },
+        ] {
+            // Signed-in session: a failed /login must not sign the user out of the view.
+            let (mut app, _rx) = app_on_fake_channel();
+            let command = queue_login(&mut app);
+            let effects = finish(&mut app, command, exit.clone());
+            assert!(effects.is_empty(), "{exit:?}: {effects:?}");
+            assert!(matches!(app.auth_state, AuthState::Done), "{exit:?}");
+            assert!(app.copilot_login.pending.is_none(), "{exit:?}");
+            assert!(app.copilot_login.issued.is_none(), "{exit:?}");
+            assert!(
+                toast(&app).is_some_and(|t| t.contains("/login") || t.contains("Could not run")),
+                "{exit:?}"
+            );
+
+            // Login screen: the error shows there instead.
+            let (mut app, _rx) = app_on_fake_channel();
+            app.auth_state = AuthState::Pending { error: None };
+            let command = queue_login(&mut app);
+            let effects = finish(&mut app, command, exit.clone());
+            assert!(effects.is_empty(), "{exit:?}: {effects:?}");
+            assert!(
+                matches!(&app.auth_state, AuthState::Pending { error: Some(e) } if e.contains("sign-in")),
+                "{exit:?}: {:?}",
+                app.auth_state
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn exit_statuses_and_io_errors_classify() {
+        use std::os::unix::process::ExitStatusExt as _;
+        use std::process::ExitStatus;
+        assert_eq!(
+            ForegroundExit::from_status(Ok(ExitStatus::from_raw(0))),
+            ForegroundExit::Success
+        );
+        assert_eq!(
+            ForegroundExit::from_status(Ok(ExitStatus::from_raw(1 << 8))),
+            ForegroundExit::Unsuccessful { code: Some(1) }
+        );
+        // SIGINT (Ctrl+C) ends the child without an exit code.
+        assert_eq!(
+            ForegroundExit::from_status(Ok(ExitStatus::from_raw(2))),
+            ForegroundExit::Unsuccessful { code: None }
+        );
+        assert!(matches!(
+            ForegroundExit::from_status(Err(std::io::Error::from(std::io::ErrorKind::NotFound))),
+            ForegroundExit::Failed { .. }
+        ));
+    }
+
+    #[test]
+    fn missing_method_and_unresolved_cli_queue_nothing() {
+        let (mut app, _rx) = app_on_fake_channel();
+        app.auth_methods.clear();
+        let effects = crate::app::dispatch::auth::dispatch_login_with(&mut app, fake_argv);
+        assert!(effects.is_empty());
+        assert!(app.pending_terminal_command.is_none());
+        assert!(app.copilot_login.pending.is_none());
+
+        let (mut app, _rx) = app_on_fake_channel();
+        let effects = crate::app::dispatch::auth::dispatch_login_with(&mut app, || {
+            anyhow::bail!("GitHub Copilot CLI not found")
+        });
+        assert!(effects.is_empty());
+        assert!(app.pending_terminal_command.is_none());
+        assert!(
+            matches!(&app.auth_state, AuthState::Pending { error: Some(e) } if e.contains("not found"))
+        );
+    }
+
+    #[test]
+    fn withdrawn_method_or_withheld_capability_blocks_launch_and_continuation() {
+        let (mut app, _rx) = app_on_fake_channel();
+        let command = queue_login(&mut app);
+        app.auth_methods = vec![acp::AuthMethod::Agent(acp::AuthMethodAgent::new(
+            acp::AuthMethodId::new(METHOD),
+            "Copilot".to_string(),
+        ))];
+        assert!(
+            !command.is_current(&app),
+            "no longer a terminal sign-in: no launch"
+        );
+        assert_eq!(
+            authenticates(&finish(&mut app, command, ForegroundExit::Success)),
+            0
+        );
+
+        let (mut app, _rx) = app_on_fake_channel();
+        let command = queue_login(&mut app);
+        app.distribution = xai_grok_config::Distribution::withholding(&[
+            xai_grok_config::Capability::AccountLogin,
+        ]);
+        assert!(!command.is_current(&app), "withheld capability: no launch");
+        assert_eq!(
+            authenticates(&finish(&mut app, command, ForegroundExit::Success)),
+            0
+        );
+        assert!(matches!(app.auth_state, AuthState::Done));
+
+        let (mut app, _rx) = app_on_fake_channel();
+        app.distribution = xai_grok_config::Distribution::withholding(&[
+            xai_grok_config::Capability::AccountLogin,
+        ]);
+        crate::app::dispatch::auth::dispatch_login_with(&mut app, fake_argv);
+        assert!(
+            app.pending_terminal_command.is_none(),
+            "refused before queueing"
+        );
+    }
+
+    #[test]
+    fn suspend_timeout_retries_only_the_current_request() {
+        let (mut app, _rx) = app_on_fake_channel();
+        let first = queue_login(&mut app);
+        // A timeout before handoff keeps the exact request while it is current.
+        assert!(first.is_current(&app));
+        let retry = queue_login(&mut app);
+        assert!(
+            !first.is_current(&app),
+            "a retry supersedes the queued request"
+        );
+        assert!(retry.is_current(&app));
+        assert_ne!(
+            first.purpose.login().unwrap().0.attempt(),
+            retry.purpose.login().unwrap().0.attempt()
+        );
+        assert!(
+            marketplace_command().is_current(&app),
+            "marketplace always retries"
+        );
+    }
+
+    #[test]
+    fn marketplace_pauses_and_its_failures_are_visible_without_touching_auth() {
+        let (mut app, _rx) = app_on_fake_channel();
+        let login = queue_login(&mut app);
+        let market = marketplace_command();
+        assert!(market.pause);
+        assert!(matches!(market.purpose, ForegroundPurpose::Marketplace));
+
+        for exit in [
+            ForegroundExit::Success,
+            ForegroundExit::Unsuccessful { code: Some(2) },
+            ForegroundExit::Unsuccessful { code: None },
+            ForegroundExit::Failed {
+                error: "permission denied".to_string(),
+            },
+        ] {
+            let effects = finish(&mut app, market.clone(), exit.clone());
+            assert!(effects.is_empty(), "{exit:?}: {effects:?}");
+            assert!(matches!(app.auth_state, AuthState::Done), "{exit:?}");
+            assert!(app.copilot_login.issued.is_none(), "{exit:?}");
+            assert!(
+                login.is_current(&app),
+                "{exit:?}: the pending login survives"
+            );
+            if exit != ForegroundExit::Success {
+                assert!(
+                    toast(&app).is_some_and(|t| t.contains("copilot plugin list")),
+                    "{exit:?}: {:?}",
+                    toast(&app)
+                );
+            }
+        }
+    }
+}
+
+/// Late child outcomes after a retry or a connection change are inert.
+mod copilot_foreground_stale_child {
+    use super::copilot_foreground::*;
+    use super::*;
+    use crate::app::actions::ForegroundExit;
+
+    #[test]
+    fn late_child_after_reconnect_to_a_channel_advertising_the_same_method_is_inert() {
+        for exit in [
+            ForegroundExit::Success,
+            ForegroundExit::Unsuccessful { code: Some(1) },
+        ] {
+            let (mut app, _old_rx) = app_on_fake_channel();
+            let command = queue_login(&mut app);
+            let (replacement, _new_rx) = tokio::sync::mpsc::unbounded_channel();
+            app.acp_tx = replacement;
+            app.auth_methods = vec![terminal_method(METHOD)];
+
+            let effects = finish(&mut app, command, exit.clone());
+
+            assert!(effects.is_empty(), "{exit:?}: {effects:?}");
+            assert!(matches!(app.auth_state, AuthState::Done), "{exit:?}");
+            assert!(
+                toast(&app).is_none(),
+                "{exit:?}: stale outcomes report nothing"
+            );
+        }
+    }
+
+    #[test]
+    fn late_child_after_retry_on_the_same_channel_leaves_the_new_attempt_intact() {
+        for exit in [
+            ForegroundExit::Success,
+            ForegroundExit::Unsuccessful { code: Some(1) },
+            ForegroundExit::Unsuccessful { code: None },
+        ] {
+            let (mut app, _rx) = app_on_fake_channel();
+            let stale = queue_login(&mut app);
+            let current = queue_login(&mut app);
+
+            let effects = finish(&mut app, stale, exit.clone());
+            assert!(effects.is_empty(), "{exit:?}: {effects:?}");
+            assert!(
+                current.is_current(&app),
+                "{exit:?}: newer attempt untouched"
+            );
+            assert!(matches!(app.auth_state, AuthState::Done), "{exit:?}");
+
+            let effects = finish(&mut app, current, ForegroundExit::Success);
+            assert_eq!(authenticates(&effects), 1, "{exit:?}: {effects:?}");
+        }
+    }
+
+    #[test]
+    fn connection_reset_voids_a_waiting_child_and_an_issued_authenticate() {
+        let (mut app, _rx) = app_on_fake_channel();
+        let command = queue_login(&mut app);
+        dispatch(Action::CopilotConnectionReset, &mut app);
+        assert!(!command.is_current(&app));
+        assert_eq!(
+            authenticates(&finish(&mut app, command, ForegroundExit::Success)),
+            0
+        );
+
+        let (mut app, _rx) = app_on_fake_channel();
+        let command = queue_login(&mut app);
+        assert_eq!(
+            authenticates(&finish(&mut app, command, ForegroundExit::Success)),
+            1
+        );
+        dispatch(Action::CopilotConnectionReset, &mut app);
+        assert!(app.copilot_login.issued.is_none());
+        assert!(
+            matches!(app.auth_state, AuthState::Pending { error: None }),
+            "the voided authenticate can no longer complete: {:?}",
+            app.auth_state
+        );
+    }
+
+    #[test]
+    fn retry_while_authenticating_retires_the_issued_authenticate() {
+        let (mut app, _rx) = app_on_fake_channel();
+        let command = queue_login(&mut app);
+        finish(&mut app, command, ForegroundExit::Success);
+        let AuthState::Authenticating {
+            request_seq: first_seq,
+            ..
+        } = app.auth_state
+        else {
+            panic!("authenticating");
+        };
+        let retry = queue_login(&mut app);
+        assert!(app.copilot_login.issued.is_none());
+        assert!(!matches!(
+            app.auth_state,
+            AuthState::Authenticating { request_seq, .. } if request_seq == first_seq
+        ));
+        assert!(retry.is_current(&app));
+    }
+}

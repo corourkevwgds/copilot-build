@@ -4,13 +4,15 @@ use super::ctx::{refuse_withheld, restore_auth_return_view, show_welcome};
 use super::queue::{maybe_drain_queue, note_peek_page_flip};
 use super::router::dispatch;
 use super::session::lifecycle::{clear_startup_actions, drain_startup_actions};
-use crate::app::actions::{Action, Effect};
-use agent_client_protocol as acp;
+use crate::app::actions::{
+    Action, Effect, ForegroundExit, ForegroundPurpose, IssuedCopilotAuth, TerminalCommand,
+};
 use crate::app::agent::AgentId;
 use crate::app::agent_view::AgentView;
 use crate::app::app_view::{ActiveView, AppView, AuthMode, AuthState};
 use crate::scrollback::block::RenderBlock;
 use crate::scrollback::blocks::SessionEvent;
+use agent_client_protocol as acp;
 use xai_grok_config::Capability;
 
 /// `/logout`: ask the shell to clear auth, then return to the login screen.
@@ -217,6 +219,14 @@ pub(super) fn strip_trailing_auth_error_blocks(agent: &mut AgentView) {
 /// A mid-session invocation therefore stashes the caller's view in `auth_return_view` and switches to `Welcome` so the flow is visible.
 /// A build without account logins refuses it from every surface: a slash command, a menu, startup.
 pub(super) fn dispatch_login(app: &mut AppView) -> Vec<Effect> {
+    dispatch_login_with(app, crate::acp::copilot::terminal_login_argv)
+}
+
+/// [`dispatch_login`] with the terminal sign-in argv resolver injected, so tests never resolve a real CLI.
+pub(super) fn dispatch_login_with(
+    app: &mut AppView,
+    terminal_login_argv: impl FnOnce() -> anyhow::Result<Vec<String>>,
+) -> Vec<Effect> {
     if refuse_withheld(app, Capability::AccountLogin) {
         return vec![];
     }
@@ -227,16 +237,20 @@ pub(super) fn dispatch_login(app: &mut AppView) -> Vec<Effect> {
         };
         return vec![];
     };
-    let terminal_auth = app
-        .auth_methods
-        .iter()
-        .any(|m| m.id() == &method_id && crate::acp::copilot::is_terminal_auth(m));
-    if terminal_auth {
-        match crate::acp::copilot::terminal_login_argv() {
+    if crate::app::actions::advertises_terminal_auth(&app.auth_methods, &method_id) {
+        // A retry supersedes the previous attempt, including an authenticate it already issued.
+        retire_copilot_login(app);
+        match terminal_login_argv() {
             Ok(argv) => {
-                app.pending_terminal_command =
-                    Some(crate::app::actions::TerminalCommand { argv, pause: false });
-                app.after_terminal_command = Some(Action::LoginAfterTerminalAuth);
+                let operation = app.copilot_login.begin(&app.acp_tx);
+                app.pending_terminal_command = Some(crate::app::actions::TerminalCommand {
+                    argv,
+                    pause: false,
+                    purpose: ForegroundPurpose::Login {
+                        operation,
+                        method_id,
+                    },
+                });
             }
             Err(error) => {
                 app.auth_state = AuthState::Pending {
@@ -249,11 +263,87 @@ pub(super) fn dispatch_login(app: &mut AppView) -> Vec<Effect> {
     start_authenticate(app, method_id)
 }
 
-/// The terminal sign-in has exited; ask the agent to authenticate with the fresh credentials.
-pub(super) fn dispatch_login_after_terminal_auth(app: &mut AppView) -> Vec<Effect> {
-    match app.login_method_id.clone() {
-        Some(method_id) => start_authenticate(app, method_id),
-        None => vec![],
+/// The `copilot login` child for `command` has exited and the TUI is restored.
+/// Only a zero exit of the current attempt, on its originating channel, with its method still advertised, starts one ACP authenticate.
+/// The child's exit is not proof of identity: authentication completes only when the agent acknowledges it.
+/// Outcomes of superseded or stale attempts are inert and never touch a newer attempt.
+pub(super) fn dispatch_login_child_finished(
+    app: &mut AppView,
+    command: TerminalCommand,
+    exit: ForegroundExit,
+) -> Vec<Effect> {
+    if !command.is_current(app) {
+        tracing::debug!(?exit, "ignoring a stale Copilot sign-in outcome");
+        return vec![];
+    }
+    let ForegroundPurpose::Login {
+        operation,
+        method_id,
+    } = command.purpose
+    else {
+        return vec![];
+    };
+    // Consume the attempt once: no second outcome can continue it.
+    app.copilot_login.pending = None;
+    match exit {
+        ForegroundExit::Success => {
+            let effects = start_authenticate(app, method_id.clone());
+            if let AuthState::Authenticating { request_seq, .. } = &app.auth_state {
+                // Bound before the effect leaves: the event loop executes it on the current channel, which `is_current` just matched.
+                app.copilot_login.issued = Some(IssuedCopilotAuth {
+                    operation,
+                    method_id,
+                    request_seq: *request_seq,
+                });
+            }
+            effects
+        }
+        ForegroundExit::Unsuccessful { code: Some(code) } => {
+            report_terminal_login_failure(
+                app,
+                format!(
+                    "Copilot sign-in did not complete (exit status {code}). Run /login to try again."
+                ),
+            );
+            vec![]
+        }
+        ForegroundExit::Unsuccessful { code: None } => {
+            report_terminal_login_failure(
+                app,
+                "Copilot sign-in was cancelled. Run /login to try again.".to_string(),
+            );
+            vec![]
+        }
+        ForegroundExit::Failed { error } => {
+            report_terminal_login_failure(app, format!("Could not run Copilot sign-in: {error}"));
+            vec![]
+        }
+    }
+}
+
+/// Show a failed terminal sign-in where the user is: on the login screen, or as a toast without downgrading an existing session.
+fn report_terminal_login_failure(app: &mut AppView, message: String) {
+    if matches!(app.auth_state, AuthState::Pending { .. }) {
+        app.auth_state = AuthState::Pending {
+            error: Some(message),
+        };
+    } else {
+        app.show_toast(&message);
+    }
+}
+
+/// Void every Copilot sign-in attempt; an authenticate it already issued is aborted and can no longer complete.
+pub(super) fn retire_copilot_login(app: &mut AppView) {
+    let Some(issued) = app.copilot_login.invalidate() else {
+        return;
+    };
+    if matches!(
+        &app.auth_state,
+        AuthState::Authenticating { request_seq, .. } if *request_seq == issued.request_seq
+    ) {
+        abort_prior_auth(app);
+        app.next_auth_request_seq += 1;
+        app.auth_state = AuthState::Pending { error: None };
     }
 }
 
@@ -295,6 +385,8 @@ pub(super) fn dispatch_cancel_login(app: &mut AppView) -> Vec<Effect> {
     let Some(return_view) = app.auth_return_view.take() else {
         return vec![];
     };
+    // A cancelled login voids its attempt; a late child or ACP result cannot revive it.
+    app.copilot_login.invalidate();
     // Capture the attempt's request_seq before abort clears Authenticating, so the shell cancel is scoped to this attempt only
     // A delayed RPC must not cancel a fast re-login
     let cancel_seq = match &app.auth_state {

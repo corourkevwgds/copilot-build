@@ -758,6 +758,7 @@ fn restore_after_child(
 /// Consume a pending `$EDITOR` / `$PAGER` suspend request, if any.
 /// A timeout leaves the one-shot request pending and reports once.
 /// It also gates the next attempt behind a deferred timer so the feedback frame cannot trigger an immediate blocking retry.
+/// Returns the finished foreground command, to be dispatched once the TUI is restored.
 #[allow(clippy::too_many_arguments)]
 fn run_pending_suspends(
     app: &mut AppView,
@@ -768,17 +769,17 @@ fn run_pending_suspends(
     presenter: &mut Presenter,
     suspend_retry_after: &mut Option<Instant>,
     suspend_wait_reports: &mut SuspendWaitReports,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<Option<Action>> {
     let editor_pending = app.pending_editor.is_some();
     let pager_pending = app.pending_pager_path.is_some();
     let command_pending = app.pending_terminal_command.is_some();
     suspend_wait_reports.reset_missing(editor_pending, pager_pending);
     if !suspend_retry_ready(*suspend_retry_after, Instant::now()) {
-        return Ok(());
+        return Ok(None);
     }
     if !editor_pending && !pager_pending && !command_pending {
         *suspend_retry_after = None;
-        return Ok(());
+        return Ok(None);
     }
     *suspend_retry_after = None;
     if let Some(request) = app.pending_editor.take() {
@@ -822,7 +823,7 @@ fn run_pending_suspends(
                             report_suspend_wait(app, EDITOR_SUSPEND_WAIT);
                             presenter.request_presentation(app, terminal, false);
                         }
-                        return Ok(());
+                        return Ok(None);
                     }
                     Err(error) => return Err(error.into()),
                 };
@@ -896,7 +897,7 @@ fn run_pending_suspends(
                     report_suspend_wait(app, TRANSCRIPT_SUSPEND_WAIT);
                     presenter.request_presentation(app, terminal, false);
                 }
-                return Ok(());
+                return Ok(None);
             }
             Err(error) => return Err(error.into()),
         };
@@ -906,6 +907,14 @@ fn run_pending_suspends(
         suspend_wait_reports.pager_reported = false;
     }
     if let Some(command) = app.pending_terminal_command.take() {
+        // Pre-spawn gate: a superseded, cancelled or no-longer-authorized login never launches.
+        if !command.is_current(app) {
+            tracing::debug!("dropping a stale foreground Copilot command");
+            return Ok(None);
+        }
+        let mut exit = crate::app::actions::ForegroundExit::Failed {
+            error: "empty command".to_string(),
+        };
         let moved_cursor = match suspend_for_child(
             app.screen_mode,
             terminal,
@@ -922,12 +931,14 @@ fn run_pending_suspends(
                 };
                 if command.pause {
                     // Start on a clean screen so the output and the return prompt are not drawn over the TUI.
-                    say(&format!("\x1b[2J\x1b[H$ {}\r\n\r\n", display_command(&command.argv)));
+                    say(&format!("\x1b[2J\x1b[H$ {}\r\n\r\n", command.display()));
                 }
-                if let Some((program, args)) = command.argv.split_first()
-                    && let Err(error) = std::process::Command::new(program).args(args).status()
-                {
-                    say(&format!("cb: could not run {program}: {error}\r\n"));
+                if let Some((program, args)) = command.argv.split_first() {
+                    let status = std::process::Command::new(program).args(args).status();
+                    if let Err(error) = &status {
+                        say(&format!("cb: could not run {program}: {error}\r\n"));
+                    }
+                    exit = crate::app::actions::ForegroundExit::from_status(status);
                 }
                 if command.pause {
                     say("\r\nPress Enter to return to cb...");
@@ -938,33 +949,25 @@ fn run_pending_suspends(
         ) {
             Ok(moved_cursor) => moved_cursor,
             Err(error) if error.kind() == std::io::ErrorKind::TimedOut => {
-                requeue_after_suspend_timeout(&mut app.pending_terminal_command, command);
+                // The child never started: retry the exact request later, but only while it is still current.
+                if command.is_current(app) {
+                    requeue_after_suspend_timeout(&mut app.pending_terminal_command, command);
+                }
                 defer_suspend_retry(
                     suspend_retry_after,
                     &mut suspend_wait_reports.editor_reported,
                     Instant::now(),
                 );
-                return Ok(());
+                return Ok(None);
             }
             Err(error) => return Err(error.into()),
         };
+        // Input and terminal modes are back; repaint before any outcome is reported or acted on.
         restore_after_child(terminal, app.screen_mode, moved_cursor);
         presenter.request_presentation(app, terminal, true);
+        return Ok(Some(Action::ForegroundCommandFinished { command, exit }));
     }
-    Ok(())
-}
-/// `copilot plugin list` for a foreground command: the program's file name, then its arguments.
-fn display_command(argv: &[String]) -> String {
-    argv.iter()
-        .enumerate()
-        .map(|(i, arg)| match i {
-            0 => std::path::Path::new(arg)
-                .file_name()
-                .map_or_else(|| arg.clone(), |name| name.to_string_lossy().into_owned()),
-            _ => arg.clone(),
-        })
-        .collect::<Vec<_>>()
-        .join(" ")
+    Ok(None)
 }
 /// Consume a pending in-process switch between `/minimal` and `/fullscreen`.
 /// Returns `true` when the caller must quit (exec fallback armed on `app.relaunch`).
@@ -1969,7 +1972,7 @@ pub(crate) async fn run(
         if process_effects(workspace_effects, &mut tasks, &mut app, &progress_tx) {
             break;
         }
-        if let Err(e) = run_pending_suspends(
+        match run_pending_suspends(
             &mut app,
             terminal,
             &input_paused,
@@ -1979,16 +1982,18 @@ pub(crate) async fn run(
             &mut suspend_retry_after,
             &mut suspend_wait_reports,
         ) {
-            app.finish_startup(xai_grok_telemetry::startup::StartupOutcome::Error);
-            flush_pending_stall(&mut stall_rollup);
-            return Err(e);
-        }
-        if app.pending_terminal_command.is_none()
-            && let Some(action) = app.after_terminal_command.take()
-        {
-            let effs = dispatch::dispatch(action, &mut app);
-            if process_effects(effs, &mut tasks, &mut app, &progress_tx) {
-                break;
+            Ok(Some(finished)) => {
+                // Dispatched only after the child exited and the TUI was restored; the request carries its own continuation.
+                let effs = dispatch::dispatch(finished, &mut app);
+                if process_effects(effs, &mut tasks, &mut app, &progress_tx) {
+                    break;
+                }
+            }
+            Ok(None) => {}
+            Err(e) => {
+                app.finish_startup(xai_grok_telemetry::startup::StartupOutcome::Error);
+                flush_pending_stall(&mut stall_rollup);
+                return Err(e);
             }
         }
         if run_pending_mode_switch(
@@ -2687,6 +2692,11 @@ pub(crate) async fn run(
                         app.show_toast(&format!(
                             "Disconnected. Reconnecting... (attempt {attempt})"
                         ));
+                        // Connection lost: an in-flight Copilot sign-in can no longer be acknowledged on it.
+                        let effs = dispatch::dispatch(Action::CopilotConnectionReset, &mut app);
+                        if process_effects(effs, &mut tasks, &mut app, &progress_tx) {
+                            break;
+                        }
                         presenter.request(false);
                     }
                     ConnectionStatus::Connected { generation }
@@ -2708,6 +2718,11 @@ pub(crate) async fn run(
                         );
                         last_leader_generation = generation;
                         app.reconnect_pending = true;
+                        // Connection replaced: sign-in attempts from the old one are void.
+                        let effs = dispatch::dispatch(Action::CopilotConnectionReset, &mut app);
+                        if process_effects(effs, &mut tasks, &mut app, &progress_tx) {
+                            break;
+                        }
                         // Connection-scoped: a re-elected shell reseeds its push gen from wall clock
                         // A surviving higher watermark would silently drop its fresh pushes
                         app.announcements_last_gen = 0;

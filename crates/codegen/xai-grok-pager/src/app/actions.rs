@@ -939,8 +939,13 @@ pub enum Action {
     OpenMemoryModal,
     /// Open the hidden `/gboom` easter egg (DOOM-style raycaster modal).
     OpenGboom,
-    /// Authenticate once a terminal sign-in (`copilot login`) has exited.
-    LoginAfterTerminalAuth,
+    /// A foreground command (`copilot login`, `/marketplace`) has exited and the TUI is restored.
+    ForegroundCommandFinished {
+        command: TerminalCommand,
+        exit: ForegroundExit,
+    },
+    /// The agent connection was lost or replaced: outstanding Copilot sign-in attempts are void.
+    CopilotConnectionReset,
     /// Run the Copilot CLI with these arguments in the foreground (e.g. `plugin marketplace list`).
     RunCopilotCli(Vec<String>),
     /// Set an agent `select` session option (Copilot's custom `agent`) on the active session.
@@ -1417,11 +1422,72 @@ pub enum AfterSessionDelete {
 /// Async side effect produced by [`super::dispatch::dispatch`].
 /// The event loop spawns these into a `JoinSet`; completions come back through [`TaskResult`] as `Action::TaskComplete`.
 /// A foreground command run with the TUI suspended (see `AppView::pending_terminal_command`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct TerminalCommand {
     pub argv: Vec<String>,
     /// Wait for Enter before returning, so the command's output stays readable.
     pub pause: bool,
+    /// Why the command runs; only a login carries an auth continuation.
+    pub purpose: ForegroundPurpose,
+}
+
+impl TerminalCommand {
+    /// `copilot plugin list`: the program's file name, then its arguments.
+    pub fn display(&self) -> String {
+        self.argv
+            .iter()
+            .enumerate()
+            .map(|(i, arg)| match i {
+                0 => std::path::Path::new(arg)
+                    .file_name()
+                    .map_or_else(|| arg.clone(), |name| name.to_string_lossy().into_owned()),
+                _ => arg.clone(),
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    /// Whether this request may still run or report: a marketplace command always may;
+    /// a login only while it is the current attempt on the current channel, with its method advertised and account logins allowed.
+    pub fn is_current(&self, app: &crate::app::app_view::AppView) -> bool {
+        match self.purpose.login() {
+            None => true,
+            Some((operation, method_id)) => app.copilot_login.admits(
+                operation,
+                method_id,
+                &app.acp_tx,
+                &app.auth_methods,
+                app.distribution
+                    .refusal(xai_grok_config::Capability::AccountLogin)
+                    .is_some(),
+            ),
+        }
+    }
+}
+
+/// How a foreground child ended. Only [`ForegroundExit::Success`] may continue a login.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ForegroundExit {
+    /// Exit status zero.
+    Success,
+    /// Nonzero exit; `code` is `None` when a signal (e.g. Ctrl+C) ended the child.
+    Unsuccessful { code: Option<i32> },
+    /// The child could not be spawned or waited on.
+    Failed { error: String },
+}
+
+impl ForegroundExit {
+    pub fn from_status(status: std::io::Result<std::process::ExitStatus>) -> Self {
+        match status {
+            Ok(status) if status.success() => Self::Success,
+            Ok(status) => Self::Unsuccessful {
+                code: status.code(),
+            },
+            Err(error) => Self::Failed {
+                error: error.to_string(),
+            },
+        }
+    }
 }
 
 /// What a foreground Copilot command is for.

@@ -1270,14 +1270,45 @@ fn dispatch_inner(action: Action, app: &mut AppView) -> Vec<Effect> {
             vec![]
         }
         Action::Login => dispatch_login(app),
-        Action::LoginAfterTerminalAuth => super::auth::dispatch_login_after_terminal_auth(app),
+        Action::ForegroundCommandFinished { command, exit } => match command.purpose {
+            crate::app::actions::ForegroundPurpose::Login { .. } => {
+                super::auth::dispatch_login_child_finished(app, command, exit)
+            }
+            crate::app::actions::ForegroundPurpose::Marketplace => {
+                // Visible after the TUI is back; plugin failures never touch authentication.
+                let label = command.display();
+                let failure = match exit {
+                    crate::app::actions::ForegroundExit::Success => None,
+                    crate::app::actions::ForegroundExit::Unsuccessful { code: Some(code) } => {
+                        Some(format!("`{label}` failed (exit status {code})"))
+                    }
+                    crate::app::actions::ForegroundExit::Unsuccessful { code: None } => {
+                        Some(format!("`{label}` was interrupted"))
+                    }
+                    crate::app::actions::ForegroundExit::Failed { error } => {
+                        Some(format!("Could not run `{label}`: {error}"))
+                    }
+                };
+                if let Some(failure) = failure {
+                    app.show_toast(&failure);
+                }
+                vec![]
+            }
+        },
+        Action::CopilotConnectionReset => {
+            super::auth::retire_copilot_login(app);
+            vec![]
+        }
         Action::RunCopilotCli(args) => {
             match crate::acp::copilot::resolve_copilot_bin() {
                 Ok(bin) => {
                     let mut argv = vec![bin.to_string_lossy().into_owned()];
                     argv.extend(args);
-                    app.pending_terminal_command =
-                        Some(crate::app::actions::TerminalCommand { argv, pause: true });
+                    app.pending_terminal_command = Some(crate::app::actions::TerminalCommand {
+                        argv,
+                        pause: true,
+                        purpose: crate::app::actions::ForegroundPurpose::Marketplace,
+                    });
                 }
                 Err(error) => app.show_toast(&error.to_string()),
             }

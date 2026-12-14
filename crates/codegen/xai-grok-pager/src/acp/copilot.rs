@@ -23,8 +23,7 @@ pub fn copilot_args() -> Vec<&'static str> {
     vec!["--acp", "--disable-client-telemetry"]
 }
 
-const CONNECTOR_STARTUP_WARNING: &str =
-    "Connected Connectors could not be loaded; existing local and self-hosted MCP servers remain available.";
+const CONNECTOR_STARTUP_WARNING: &str = "Connected Connectors could not be loaded; existing local and self-hosted MCP servers remain available.";
 
 /// Resolves the Copilot CLI: `$CB_COPILOT_BIN`, then `copilot` on `PATH`.
 pub fn resolve_copilot_bin() -> Result<PathBuf> {
@@ -151,8 +150,7 @@ fn filter_copilot_stdout_line(line: String) -> Option<String> {
         .ok()
         .is_some_and(|message| {
             message.get("jsonrpc").and_then(|value| value.as_str()) == Some("2.0")
-                && message.get("method").and_then(|value| value.as_str())
-                    == Some("session/update")
+                && message.get("method").and_then(|value| value.as_str()) == Some("session/update")
                 && message
                     .as_object()
                     .is_some_and(|object| !object.contains_key("id"))
@@ -314,10 +312,7 @@ mod tests {
         assert_eq!(filter_copilot_stdout_line(warning), None);
 
         let ordinary = agent_text_update("Hello from Copilot.");
-        assert_eq!(
-            filter_copilot_stdout_line(ordinary.clone()),
-            Some(ordinary)
-        );
+        assert_eq!(filter_copilot_stdout_line(ordinary.clone()), Some(ordinary));
 
         let near_match = agent_text_update(&format!("{CONNECTOR_STARTUP_WARNING}!"));
         assert_eq!(

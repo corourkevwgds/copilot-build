@@ -4,6 +4,7 @@
 /// Shared plan-file size cap for the pager keep.
 pub(crate) const MAX_PLAN_FILE_BYTES: usize = 256 * 1024;
 pub mod copilot;
+pub mod copilot_extensions;
 pub mod copilot_plugins;
 pub mod leader_bridge;
 pub mod meta;

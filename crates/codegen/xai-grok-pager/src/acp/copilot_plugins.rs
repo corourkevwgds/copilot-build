@@ -1,8 +1,9 @@
-//! Serves the Marketplace tab's `x.ai/marketplace/*` requests from the Copilot CLI.
+//! Serves the extensions modal's `x.ai/*` requests from the Copilot CLI.
 //!
-//! Copilot's ACP server does not implement Grok's marketplace methods, but its CLI exposes the same
-//! data as JSON (`copilot plugin … --json`). The Copilot bridge answers these requests locally so the
-//! interactive Marketplace tab can browse, install, update, and uninstall Copilot plugins.
+//! Copilot's ACP server does not implement Grok's extension methods, but its CLI exposes the same
+//! data as JSON (`copilot plugin … --json`, `copilot skill list --json`, …). The Copilot bridge
+//! answers these requests locally so the modal's tabs work. This module owns the Marketplace tab and
+//! request routing; [`super::copilot_extensions`] owns the other tabs.
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -23,7 +24,7 @@ const ACTION_METHOD: &str = "_x.ai/marketplace/action";
 const CLI_TIMEOUT: Duration = Duration::from_secs(180);
 const MAX_ERROR_CHARS: usize = 300;
 
-/// A marketplace request the bridge answers itself instead of forwarding to Copilot.
+/// An extensions request the bridge answers itself instead of forwarding to Copilot.
 #[derive(Debug)]
 pub(super) struct LocalRequest {
     id: serde_json::Value,
@@ -34,12 +35,13 @@ pub(super) struct LocalRequest {
 enum RequestKind {
     List,
     Action(MarketplaceAction),
+    Extensions(super::copilot_extensions::Request),
 }
 
 impl LocalRequest {
-    /// Returns the request when `line` is a marketplace request the bridge should answer.
+    /// Returns the request when `line` is an extensions request the bridge should answer.
     pub(super) fn parse(line: &str) -> Option<Self> {
-        if !line.contains("x.ai/marketplace/") {
+        if !line.contains("\"_x.ai/") {
             return None;
         }
         let message: serde_json::Value = serde_json::from_str(line).ok()?;
@@ -54,7 +56,10 @@ impl LocalRequest {
             ACTION_METHOD => {
                 RequestKind::Action(serde_json::from_value(params.get("action")?.clone()).ok()?)
             }
-            _ => return None,
+            method => RequestKind::Extensions(super::copilot_extensions::Request::parse(
+                method.strip_prefix('_')?,
+                params,
+            )?),
         };
         Some(Self { id, kind })
     }
@@ -62,11 +67,23 @@ impl LocalRequest {
     /// Runs the Copilot CLI and returns the JSON-RPC response line.
     pub(super) async fn respond(self, bin: PathBuf) -> String {
         let result = match self.kind {
-            RequestKind::List => serde_json::to_value(list(&bin).await),
-            RequestKind::Action(action) => serde_json::to_value(run_action(&bin, action).await),
+            RequestKind::List => Ok(serde_json::to_value(list(&bin).await).unwrap_or_default()),
+            RequestKind::Action(action) => {
+                Ok(serde_json::to_value(run_action(&bin, action).await).unwrap_or_default())
+            }
+            RequestKind::Extensions(request) => request.respond(&bin).await,
+        };
+        match result {
+            Ok(result) => {
+                serde_json::json!({ "jsonrpc": "2.0", "id": self.id, "result": result }).to_string()
+            }
+            Err(message) => serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": self.id,
+                "error": { "code": -32603, "message": message },
+            })
+            .to_string(),
         }
-        .unwrap_or_default();
-        serde_json::json!({ "jsonrpc": "2.0", "id": self.id, "result": result }).to_string()
     }
 }
 
@@ -290,7 +307,7 @@ async fn run_action(bin: &Path, action: MarketplaceAction) -> ActionOutcome {
     }
 }
 
-async fn run_json<T: serde::de::DeserializeOwned>(bin: &Path, args: &[&str]) -> Result<T, String> {
+pub(super) async fn run_json<T: serde::de::DeserializeOwned>(bin: &Path, args: &[&str]) -> Result<T, String> {
     let stdout = run(bin, args).await?;
     serde_json::from_str(&stdout).map_err(|error| {
         tracing::warn!(?args, %error, "unexpected Copilot CLI JSON");
@@ -299,7 +316,7 @@ async fn run_json<T: serde::de::DeserializeOwned>(bin: &Path, args: &[&str]) -> 
 }
 
 /// Runs the Copilot CLI non-interactively and returns stdout, or a short error.
-async fn run(bin: &Path, args: &[&str]) -> Result<String, String> {
+pub(super) async fn run(bin: &Path, args: &[&str]) -> Result<String, String> {
     let mut command = tokio::process::Command::new(bin);
     command
         .args(args)
@@ -399,8 +416,14 @@ mod tests {
             })
         ));
 
-        let other = request("_x.ai/plugins/list", serde_json::json!({"sessionId": "s"}));
-        assert!(LocalRequest::parse(&other).is_none());
+        let plugins = request("_x.ai/plugins/list", serde_json::json!({"sessionId": "s"}));
+        assert!(matches!(
+            LocalRequest::parse(&plugins),
+            Some(LocalRequest { kind: RequestKind::Extensions(_), .. })
+        ));
+
+        let unserved = request("_x.ai/billing", serde_json::json!({"sessionId": "s"}));
+        assert!(LocalRequest::parse(&unserved).is_none());
     }
 
     #[test]

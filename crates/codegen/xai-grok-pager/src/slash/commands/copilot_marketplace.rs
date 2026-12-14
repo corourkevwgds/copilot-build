@@ -1,6 +1,6 @@
-//! `/marketplace`: Copilot plugin marketplaces and plugins. Without arguments it opens the
+//! `/marketplace`: Copilot plugin marketplaces and plugins. Bare, `list`, and `browse` open the
 //! interactive Marketplace tab, which the Copilot bridge serves from `copilot plugin … --json`.
-//! With arguments, cb runs `copilot plugin …` in the foreground and returns on Enter.
+//! Other verbs run `copilot plugin …` in the foreground and return on Enter.
 
 use crate::app::actions::Action;
 use crate::slash::command::{AppCtx, ArgItem, CommandExecCtx, CommandResult, SlashCommand, slash_meta};
@@ -24,15 +24,20 @@ fn expand_claude_source(word: String) -> String {
     }
 }
 
+/// The first row is what Enter picks in the args menu, so it must be the interactive browser.
 const SUGGESTIONS: &[(&str, &str)] = &[
-    ("list", "List configured marketplaces"),
-    ("browse awesome-copilot", "Browse plugins in a marketplace"),
+    ("browse", "Browse and install plugins interactively"),
     ("install ", "Install a plugin (name@marketplace, owner/repo, or claude:<plugin>)"),
     ("uninstall ", "Uninstall a plugin"),
     ("update", "Update installed plugins"),
     ("add ", "Add a marketplace (owner/repo)"),
     ("remove ", "Remove a marketplace"),
 ];
+
+/// Whether the typed arguments open the interactive Marketplace tab instead of the CLI.
+pub(crate) fn opens_browser(args: &str) -> bool {
+    matches!(args.split_whitespace().next(), None | Some("list" | "browse"))
+}
 
 /// `copilot` arguments for the typed `/marketplace` arguments.
 pub(crate) fn copilot_args(args: &str) -> Result<Vec<String>, String> {
@@ -55,7 +60,7 @@ impl SlashCommand for CopilotMarketplaceCommand {
     slash_meta! {
         name: "marketplace",
         description: "Browse and install Copilot plugins",
-        usage: "/marketplace [list | browse <marketplace> | install <plugin> | plugins | add <repo>] (no arguments: interactive browser)",
+        usage: "/marketplace [browse | install <plugin> | uninstall <plugin> | update | plugins | add <repo> | remove <name>]",
         takes_args: true,
     }
 
@@ -74,7 +79,7 @@ impl SlashCommand for CopilotMarketplaceCommand {
     }
 
     fn run(&self, _ctx: &mut CommandExecCtx, args: &str) -> CommandResult {
-        if args.trim().is_empty() {
+        if opens_browser(args) {
             return CommandResult::Action(Action::OpenExtensionsModal {
                 tab: ExtensionsTab::Marketplace,
                 trigger: ExtensionsModalTrigger::SlashCommand,
@@ -89,10 +94,21 @@ impl SlashCommand for CopilotMarketplaceCommand {
 
 #[cfg(test)]
 mod tests {
-    use super::copilot_args;
+    use super::{SUGGESTIONS, copilot_args, opens_browser};
 
     fn args(s: &str) -> Vec<String> {
         copilot_args(s).expect("valid")
+    }
+
+    #[test]
+    fn browsing_opens_the_interactive_tab() {
+        for args in ["", "  ", "list", "browse", "browse awesome-copilot"] {
+            assert!(opens_browser(args), "{args:?}");
+        }
+        for args in ["install foo@awesome-copilot", "plugins", "add owner/repo"] {
+            assert!(!opens_browser(args), "{args:?}");
+        }
+        assert!(opens_browser(SUGGESTIONS[0].0), "Enter in the args menu must open the browser");
     }
 
     #[test]

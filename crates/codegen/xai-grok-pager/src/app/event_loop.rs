@@ -913,13 +913,24 @@ fn run_pending_suspends(
             reader_parked,
             input_rx,
             || {
+                // The pager's stderr is redirected away from the terminal, so messages go to stdout, which the child shares.
+                let say = |text: &str| {
+                    use std::io::Write as _;
+                    let mut out = std::io::stdout();
+                    let _ = out.write_all(text.as_bytes());
+                    let _ = out.flush();
+                };
+                if command.pause {
+                    // Start on a clean screen so the output and the return prompt are not drawn over the TUI.
+                    say(&format!("\x1b[2J\x1b[H$ {}\r\n\r\n", display_command(&command.argv)));
+                }
                 if let Some((program, args)) = command.argv.split_first()
                     && let Err(error) = std::process::Command::new(program).args(args).status()
                 {
-                    eprintln!("cb: could not run {program}: {error}");
+                    say(&format!("cb: could not run {program}: {error}\r\n"));
                 }
                 if command.pause {
-                    eprint!("\nPress Enter to return to cb...");
+                    say("\r\nPress Enter to return to cb...");
                     let mut line = String::new();
                     let _ = std::io::stdin().read_line(&mut line);
                 }
@@ -941,6 +952,19 @@ fn run_pending_suspends(
         presenter.request_presentation(app, terminal, true);
     }
     Ok(())
+}
+/// `copilot plugin list` for a foreground command: the program's file name, then its arguments.
+fn display_command(argv: &[String]) -> String {
+    argv.iter()
+        .enumerate()
+        .map(|(i, arg)| match i {
+            0 => std::path::Path::new(arg)
+                .file_name()
+                .map_or_else(|| arg.clone(), |name| name.to_string_lossy().into_owned()),
+            _ => arg.clone(),
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 /// Consume a pending in-process switch between `/minimal` and `/fullscreen`.
 /// Returns `true` when the caller must quit (exec fallback armed on `app.relaunch`).

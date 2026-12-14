@@ -2887,6 +2887,7 @@ pub(crate) fn execute(
                 .spawn(async move {
                     let params = serde_json::json!({
                     "sessionId": session_id.0.to_string(),
+                    (crate::acp::copilot_plugins::INTERACTIVE_LIST_PARAM): true,
                 });
                     let req = acp::ExtRequest::new(
                         "x.ai/marketplace/list",

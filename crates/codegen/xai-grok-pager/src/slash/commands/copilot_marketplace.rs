@@ -1,8 +1,11 @@
-//! `/marketplace`: Copilot plugin marketplaces and plugins. Copilot keeps these flows in its CLI
-//! (not ACP), so cb runs `copilot plugin …` in the foreground and returns on Enter.
+//! `/marketplace`: Copilot plugin marketplaces and plugins. Without arguments it opens the
+//! interactive Marketplace tab, which the Copilot bridge serves from `copilot plugin … --json`.
+//! With arguments, cb runs `copilot plugin …` in the foreground and returns on Enter.
 
 use crate::app::actions::Action;
 use crate::slash::command::{AppCtx, ArgItem, CommandExecCtx, CommandResult, SlashCommand, slash_meta};
+use crate::views::extensions_modal::ExtensionsTab;
+use xai_grok_telemetry::events::ExtensionsModalTrigger;
 
 pub struct CopilotMarketplaceCommand;
 
@@ -52,7 +55,7 @@ impl SlashCommand for CopilotMarketplaceCommand {
     slash_meta! {
         name: "marketplace",
         description: "Browse and install Copilot plugins",
-        usage: "/marketplace [list | browse <marketplace> | install <plugin> | plugins | add <repo>]",
+        usage: "/marketplace [list | browse <marketplace> | install <plugin> | plugins | add <repo>] (no arguments: interactive browser)",
         takes_args: true,
     }
 
@@ -71,6 +74,12 @@ impl SlashCommand for CopilotMarketplaceCommand {
     }
 
     fn run(&self, _ctx: &mut CommandExecCtx, args: &str) -> CommandResult {
+        if args.trim().is_empty() {
+            return CommandResult::Action(Action::OpenExtensionsModal {
+                tab: ExtensionsTab::Marketplace,
+                trigger: ExtensionsModalTrigger::SlashCommand,
+            });
+        }
         match copilot_args(args) {
             Ok(argv) => CommandResult::Action(Action::RunCopilotCli(argv)),
             Err(error) => CommandResult::Error(error),

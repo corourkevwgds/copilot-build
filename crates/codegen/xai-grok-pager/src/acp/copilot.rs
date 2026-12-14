@@ -72,6 +72,8 @@ pub async fn connect_copilot(
     let bridge_cancel = cancel.child_token();
 
     let writer_cancel = bridge_cancel.clone();
+    let local_reply_tx = from_agent_tx.clone();
+    let plugin_bin = bin.clone();
     tokio::spawn(async move {
         loop {
             tokio::select! {
@@ -79,6 +81,14 @@ pub async fn connect_copilot(
                 () = writer_cancel.cancelled() => break,
                 line = to_agent_rx.recv() => {
                     let Some(line) = line else { break };
+                    if let Some(request) = super::copilot_plugins::LocalRequest::parse(&line) {
+                        let reply_tx = local_reply_tx.clone();
+                        let bin = plugin_bin.clone();
+                        tokio::spawn(async move {
+                            let _ = reply_tx.send(request.respond(bin).await);
+                        });
+                        continue;
+                    }
                     if stdin.write_all(line.as_bytes()).await.is_err()
                         || stdin.write_all(b"\n").await.is_err()
                         || stdin.flush().await.is_err()

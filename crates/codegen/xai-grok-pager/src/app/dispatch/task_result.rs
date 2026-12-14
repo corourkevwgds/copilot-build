@@ -1175,9 +1175,15 @@ pub(super) fn dispatch_task_result(result: TaskResult, app: &mut AppView) -> Vec
             vec![]
         }
         TaskResult::AuthComplete { request_seq, meta } => {
+            if !admit_copilot_auth_result(app, request_seq) {
+                return vec![];
+            }
             handle_auth_complete(app, request_seq, meta)
         }
         TaskResult::AuthFailed { request_seq, error } => {
+            if !admit_copilot_auth_result(app, request_seq) {
+                return vec![];
+            }
             if let AuthState::Authenticating {
                 request_seq: current_seq,
                 ..
@@ -2291,5 +2297,253 @@ pub(super) fn dispatch_task_result(result: TaskResult, app: &mut AppView) -> Vec
         TaskResult::FeatureOverridePersisted { feature, result } => {
             settings::handle_feature_override_persisted(app, feature, result)
         }
+    }
+}
+
+/// Join an ACP auth result to the Copilot foreground sign-in that issued it, if any.
+/// Results for other request sequences pass through to the ordinary sequence-guarded reduction unchanged.
+/// A result for the issued sequence consumes the binding once and is admitted only while its attempt is still the latest,
+/// its originating channel is the current one, its method is still advertised as a terminal sign-in and account logins are allowed.
+/// A rejected result never marks the user authenticated; it leaves a newer attempt untouched.
+fn admit_copilot_auth_result(app: &mut AppView, request_seq: u64) -> bool {
+    if app
+        .copilot_login
+        .issued
+        .as_ref()
+        .is_none_or(|issued| issued.request_seq != request_seq)
+    {
+        return true;
+    }
+    let Some(issued) = app.copilot_login.issued.take() else {
+        return true;
+    };
+    let latest = app
+        .copilot_login
+        .pending
+        .as_ref()
+        .is_none_or(|pending| pending.same_operation(&issued.operation));
+    let admitted = latest
+        && issued.operation.is_on(&app.acp_tx)
+        && crate::app::actions::advertises_terminal_auth(&app.auth_methods, &issued.method_id)
+        && app
+            .distribution
+            .refusal(xai_grok_config::Capability::AccountLogin)
+            .is_none();
+    if admitted {
+        return true;
+    }
+    tracing::debug!(request_seq, "rejecting a stale Copilot sign-in result");
+    if matches!(
+        &app.auth_state,
+        AuthState::Authenticating { request_seq: current, .. } if *current == request_seq
+    ) {
+        app.auth_state = AuthState::Pending {
+            error: Some(COPILOT_AUTH_STALE.to_string()),
+        };
+        app.auth_code_input.reset();
+    }
+    false
+}
+
+/// Shown when the agent answers a Copilot sign-in that no longer belongs to the current connection.
+const COPILOT_AUTH_STALE: &str =
+    "Copilot sign-in could not be confirmed on the current connection. Run /login again.";
+
+#[cfg(test)]
+mod copilot_foreground_stale_acp {
+    use super::*;
+    use crate::app::actions::{ForegroundExit, TerminalCommand};
+    use agent_client_protocol as acp;
+
+    const METHOD: &str = "copilot-login";
+
+    fn terminal_method() -> acp::AuthMethod {
+        let mut meta = serde_json::Map::new();
+        meta.insert("terminal-auth".into(), serde_json::json!({}));
+        acp::AuthMethod::Agent(
+            acp::AuthMethodAgent::new(acp::AuthMethodId::new(METHOD), "Copilot".to_string())
+                .meta(meta),
+        )
+    }
+
+    fn app_on_fake_channel() -> (
+        AppView,
+        tokio::sync::mpsc::UnboundedReceiver<xai_acp_lib::AcpAgentMessage>,
+    ) {
+        let mut app = super::super::tests::test_app_with_agent();
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        app.acp_tx = tx;
+        app.auth_methods = vec![terminal_method()];
+        app.login_method_id = None;
+        (app, rx)
+    }
+
+    fn queue_login(app: &mut AppView) -> TerminalCommand {
+        super::super::auth::dispatch_login_with(app, || {
+            Ok(vec!["/opt/fake/copilot".to_string(), "login".to_string()])
+        });
+        app.pending_terminal_command
+            .take()
+            .expect("terminal sign-in queued")
+    }
+
+    /// Run the fake child to a zero exit and return the ACP request sequence it issued.
+    fn issue(app: &mut AppView) -> u64 {
+        let command = queue_login(app);
+        dispatch(
+            Action::ForegroundCommandFinished {
+                command,
+                exit: ForegroundExit::Success,
+            },
+            app,
+        );
+        app.copilot_login
+            .issued
+            .as_ref()
+            .expect("issued binding")
+            .request_seq
+    }
+
+    fn complete(app: &mut AppView, request_seq: u64) -> Vec<Effect> {
+        dispatch(
+            Action::TaskComplete(TaskResult::AuthComplete {
+                request_seq,
+                meta: None,
+            }),
+            app,
+        )
+    }
+
+    fn fail(app: &mut AppView, request_seq: u64) -> Vec<Effect> {
+        dispatch(
+            Action::TaskComplete(TaskResult::AuthFailed {
+                request_seq,
+                error: "agent refused".to_string(),
+            }),
+            app,
+        )
+    }
+
+    #[test]
+    fn matching_result_on_the_originating_channel_completes_once() {
+        let (mut app, _rx) = app_on_fake_channel();
+        let seq = issue(&mut app);
+        complete(&mut app, seq);
+        assert!(matches!(app.auth_state, AuthState::Done));
+        assert!(app.copilot_login.issued.is_none(), "consumed");
+        assert!(complete(&mut app, seq).is_empty(), "a replay does nothing");
+        assert!(matches!(app.auth_state, AuthState::Done));
+    }
+
+    #[test]
+    fn matching_failure_surfaces_the_agent_error() {
+        let (mut app, _rx) = app_on_fake_channel();
+        let seq = issue(&mut app);
+        fail(&mut app, seq);
+        assert!(
+            matches!(&app.auth_state, AuthState::Pending { error: Some(e) } if e == "agent refused"),
+            "{:?}",
+            app.auth_state
+        );
+        assert!(app.copilot_login.issued.is_none());
+    }
+
+    #[test]
+    fn two_channels_result_after_replacement_with_the_same_method_is_rejected() {
+        for success in [true, false] {
+            let (mut app, _old_rx) = app_on_fake_channel();
+            let seq = issue(&mut app);
+            let (replacement, _new_rx) = tokio::sync::mpsc::unbounded_channel();
+            app.acp_tx = replacement;
+            app.auth_methods = vec![terminal_method()];
+
+            let effects = if success {
+                complete(&mut app, seq)
+            } else {
+                fail(&mut app, seq)
+            };
+
+            assert!(effects.is_empty(), "{effects:?}");
+            assert!(
+                matches!(&app.auth_state, AuthState::Pending { error: Some(e) } if e == COPILOT_AUTH_STALE),
+                "success={success}: {:?}",
+                app.auth_state
+            );
+            assert!(app.copilot_login.issued.is_none(), "consumed once");
+        }
+    }
+
+    #[test]
+    fn same_channel_late_result_after_retry_leaves_the_new_attempt() {
+        for success in [true, false] {
+            let (mut app, _rx) = app_on_fake_channel();
+            let stale_seq = issue(&mut app);
+            let retry = queue_login(&mut app);
+
+            let effects = if success {
+                complete(&mut app, stale_seq)
+            } else {
+                fail(&mut app, stale_seq)
+            };
+
+            assert!(effects.is_empty(), "{effects:?}");
+            assert!(
+                !matches!(app.auth_state, AuthState::Done),
+                "success={success}"
+            );
+            assert!(
+                !matches!(&app.auth_state, AuthState::Pending { error: Some(e) } if e == "agent refused"),
+                "success={success}: the stale failure is not reported"
+            );
+            assert!(
+                retry.is_current(&app),
+                "success={success}: newer attempt kept"
+            );
+
+            dispatch(
+                Action::ForegroundCommandFinished {
+                    command: retry,
+                    exit: ForegroundExit::Success,
+                },
+                &mut app,
+            );
+            let seq = app
+                .copilot_login
+                .issued
+                .as_ref()
+                .expect("new binding")
+                .request_seq;
+            assert_ne!(seq, stale_seq);
+            complete(&mut app, seq);
+            assert!(
+                matches!(app.auth_state, AuthState::Done),
+                "success={success}"
+            );
+        }
+    }
+
+    #[test]
+    fn withdrawn_method_before_the_answer_is_rejected() {
+        let (mut app, _rx) = app_on_fake_channel();
+        let seq = issue(&mut app);
+        app.auth_methods.clear();
+        complete(&mut app, seq);
+        assert!(!matches!(app.auth_state, AuthState::Done));
+    }
+
+    #[test]
+    fn unbound_results_keep_the_ordinary_reduction() {
+        let (mut app, _rx) = app_on_fake_channel();
+        app.auth_methods = vec![acp::AuthMethod::Agent(acp::AuthMethodAgent::new(
+            acp::AuthMethodId::new("grok.com"),
+            "Copilot".to_string(),
+        ))];
+        super::super::auth::dispatch_login(&mut app);
+        let AuthState::Authenticating { request_seq, .. } = app.auth_state else {
+            panic!("non-terminal login authenticates directly");
+        };
+        assert!(app.copilot_login.issued.is_none());
+        complete(&mut app, request_seq);
+        assert!(matches!(app.auth_state, AuthState::Done));
     }
 }

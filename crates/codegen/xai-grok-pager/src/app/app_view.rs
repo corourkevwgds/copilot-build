@@ -691,8 +691,6 @@ pub struct AppView {
     pub pending_pager_path: Option<std::path::PathBuf>,
     /// A foreground command (e.g. `copilot login`) to run with the TUI suspended.
     pub(crate) pending_terminal_command: Option<crate::app::actions::TerminalCommand>,
-    /// Dispatched once [`pending_terminal_command`](Self::pending_terminal_command) has exited.
-    pub(crate) after_terminal_command: Option<crate::app::actions::Action>,
     /// Copilot foreground sign-in attempt and the ACP authenticate it issued, if any.
     /// Child outcomes and auth results are honored only for the attempt and channel recorded here.
     pub(crate) copilot_login: crate::app::actions::CopilotLoginState,
@@ -1413,7 +1411,6 @@ impl AppView {
             pending_editor: None,
             pending_pager_path: None,
             pending_terminal_command: None,
-            after_terminal_command: None,
             copilot_login: Default::default(),
             pending_pager_ansi: false,
             minimal_state: crate::minimal_api::MinimalState::default(),

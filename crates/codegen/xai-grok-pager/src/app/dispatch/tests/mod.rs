@@ -297,7 +297,6 @@ fn test_app() -> AppView {
         pending_effects: Vec::new(),
         pending_editor: None,
         pending_terminal_command: None,
-        after_terminal_command: None,
         copilot_login: Default::default(),
         recap_via_prompt: false,
         pending_pager_path: None,

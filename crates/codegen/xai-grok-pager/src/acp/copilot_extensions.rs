@@ -8,8 +8,8 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 use xai_hooks_plugins_types::{
     ActionOutcome, HookEvent, HookHandlerType, HookInfo, HookStatus, HooksAction,
-    HooksListResponse, McpStatus, OutcomeStatus, PluginInfo, PluginScope, PluginsAction,
-    PluginsListResponse,
+    HooksListResponse, McpStatus, OutcomeStatus, PluginInfo, PluginOrigin, PluginScope,
+    PluginsAction, PluginsListResponse,
 };
 
 use super::copilot_plugins::{run, run_json};
@@ -153,8 +153,11 @@ async fn plugins_list(bin: &Path) -> Result<PluginsListResponse, String> {
     })
 }
 
+const BUILTIN_PLUGINS_GROUP: &str = "Built into Copilot";
+
 fn plugin_info(plugin: CliPlugin) -> PluginInfo {
     let marketplace = (!plugin.marketplace.is_empty()).then_some(plugin.marketplace);
+    let builtin = plugin.source == "builtin";
     PluginInfo {
         // The id is what actions receive; Copilot accepts `name@marketplace` for marketplace installs.
         id: match &marketplace {
@@ -163,15 +166,11 @@ fn plugin_info(plugin: CliPlugin) -> PluginInfo {
         },
         name: plugin.name,
         root: String::new(),
-        scope: if plugin.source == "builtin" {
-            PluginScope::Config
-        } else {
-            PluginScope::User
-        },
+        scope: PluginScope::User,
         trusted: true,
         enabled: plugin.enabled,
         version: plugin.version,
-        description: (plugin.source == "builtin").then(|| "Built into Copilot".to_string()),
+        description: None,
         skill_count: 0,
         skill_names: Vec::new(),
         agent_count: 0,
@@ -181,7 +180,11 @@ fn plugin_info(plugin: CliPlugin) -> PluginInfo {
         mcp_server_count: 0,
         mcp_status: McpStatus::None,
         marketplace_source: marketplace,
-        origin: None,
+        // The Plugins tab groups by marketplace; built-ins get their own group.
+        origin: builtin.then(|| PluginOrigin::MarketplaceInstall {
+            source_name: Some(BUILTIN_PLUGINS_GROUP.to_string()),
+            git_url: None,
+        }),
         conflict: None,
     }
 }
@@ -566,7 +569,10 @@ mod tests {
         assert_eq!(wire.plugins[0].id, "ui5@awesome-copilot");
         assert!(!wire.plugins[0].enabled);
         assert_eq!(wire.plugins[1].id, "browser-use");
-        assert_eq!(wire.plugins[1].scope, PluginScope::Config);
+        assert!(matches!(
+            &wire.plugins[1].origin,
+            Some(PluginOrigin::MarketplaceInstall { source_name: Some(group), .. }) if group == BUILTIN_PLUGINS_GROUP
+        ));
     }
 
     #[test]

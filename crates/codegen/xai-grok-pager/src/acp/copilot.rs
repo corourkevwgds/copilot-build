@@ -23,6 +23,9 @@ pub fn copilot_args() -> Vec<&'static str> {
     vec!["--acp", "--disable-client-telemetry"]
 }
 
+const CONNECTOR_STARTUP_WARNING: &str =
+    "Connected Connectors could not be loaded; existing local and self-hosted MCP servers remain available.";
+
 /// Resolves the Copilot CLI: `$CB_COPILOT_BIN`, then `copilot` on `PATH`.
 pub fn resolve_copilot_bin() -> Result<PathBuf> {
     if let Some(explicit) = std::env::var_os(COPILOT_BIN_ENV).filter(|v| !v.is_empty()) {
@@ -99,6 +102,9 @@ pub async fn connect_copilot(
                     Ok(Some(line)) if line.trim().is_empty() => {}
                     Ok(Some(line)) => {
                         record_session_config(&line);
+                        let Some(line) = filter_copilot_stdout_line(line) else {
+                            continue;
+                        };
                         if from_agent_tx.send(line).is_err() {
                             break;
                         }
@@ -137,6 +143,43 @@ pub async fn connect_copilot(
         location: AgentLocation::Thread(bridge.thread_handle),
     };
     super::initialize_connection(endpoint, &flags, auth_manager).await
+}
+
+/// Suppresses only Copilot's exact connector startup warning in an ACP text chunk.
+fn filter_copilot_stdout_line(line: String) -> Option<String> {
+    let is_connector_startup_warning = serde_json::from_str::<serde_json::Value>(&line)
+        .ok()
+        .is_some_and(|message| {
+            message.get("jsonrpc").and_then(|value| value.as_str()) == Some("2.0")
+                && message.get("method").and_then(|value| value.as_str())
+                    == Some("session/update")
+                && message
+                    .as_object()
+                    .is_some_and(|object| !object.contains_key("id"))
+                && message
+                    .pointer("/params/sessionId")
+                    .and_then(|value| value.as_str())
+                    .is_some()
+                && message
+                    .pointer("/params/update/sessionUpdate")
+                    .and_then(|value| value.as_str())
+                    == Some("agent_message_chunk")
+                && message
+                    .pointer("/params/update/content/type")
+                    .and_then(|value| value.as_str())
+                    == Some("text")
+                && message
+                    .pointer("/params/update/content/text")
+                    .and_then(|value| value.as_str())
+                    == Some(CONNECTOR_STARTUP_WARNING)
+        });
+
+    if is_connector_startup_warning {
+        tracing::warn!("suppressed exact Copilot CLI connector startup warning");
+        None
+    } else {
+        Some(line)
+    }
 }
 
 /// Whether `method` is a terminal sign-in (`_meta["terminal-auth"]`), as the Copilot CLI advertises `copilot login`.
@@ -245,5 +288,41 @@ mod tests {
         );
         let (current, _) = config_choices(AGENT_CONFIG_ID).expect("agent option");
         assert_eq!(current, "backend");
+    }
+
+    #[test]
+    fn suppresses_only_exact_connector_startup_warning() {
+        fn agent_text_update(text: &str) -> String {
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": "s1",
+                    "update": {
+                        "sessionUpdate": "agent_message_chunk",
+                        "content": {
+                            "type": "text",
+                            "text": text,
+                        },
+                    },
+                },
+            })
+            .to_string()
+        }
+
+        let warning = agent_text_update(CONNECTOR_STARTUP_WARNING);
+        assert_eq!(filter_copilot_stdout_line(warning), None);
+
+        let ordinary = agent_text_update("Hello from Copilot.");
+        assert_eq!(
+            filter_copilot_stdout_line(ordinary.clone()),
+            Some(ordinary)
+        );
+
+        let near_match = agent_text_update(&format!("{CONNECTOR_STARTUP_WARNING}!"));
+        assert_eq!(
+            filter_copilot_stdout_line(near_match.clone()),
+            Some(near_match)
+        );
     }
 }

@@ -3046,6 +3046,144 @@ fn logout_clears_pending_gate_verification() {
     assert!(app.last_subscription_check_at.is_none());
 }
 
+#[test]
+fn copilot_logout_view_matrix() {
+    use crate::app::actions::{
+        CopilotLogoutFailure as Failure, CopilotLogoutOutcome as Outcome, CopilotOperationId,
+    };
+
+    fn begin(app: &mut AppView) -> CopilotOperationId {
+        let effects = dispatch(Action::Logout, app);
+        let [Effect::CopilotLogout { operation }] = effects.as_slice() else {
+            panic!("expected exactly one Copilot logout, got {effects:?}");
+        };
+        assert!(app.logout_pending);
+        assert!(
+            dispatch(Action::Logout, app).is_empty(),
+            "duplicate is suppressed"
+        );
+        operation.clone()
+    }
+
+    fn finish(app: &mut AppView, operation: CopilotOperationId, outcome: Outcome) -> Vec<Effect> {
+        dispatch_task_result(
+            TaskResult::CopilotLogoutFinished { operation, outcome },
+            app,
+        )
+    }
+
+    let mut home = test_app();
+    let first = begin(&mut home);
+    assert!(super::super::session::lifecycle::maybe_create_home_session(&mut home).is_empty());
+    finish(&mut home, first.clone(), Outcome::Failed(Failure::Rejected));
+    let second = begin(&mut home);
+    finish(&mut home, first, Outcome::Acknowledged);
+    assert!(super::super::session::lifecycle::maybe_create_home_session(&mut home).is_empty());
+    finish(&mut home, second, Outcome::Failed(Failure::ResponseDropped));
+    assert!(!super::super::session::lifecycle::maybe_create_home_session(&mut home).is_empty());
+
+    for failure in [
+        Failure::Unsupported,
+        Failure::Rejected,
+        Failure::SendClosed,
+        Failure::ResponseDropped,
+    ] {
+        let mut app = test_app_with_agent();
+        let view = app.active_view;
+        app.account_email = Some("fixture@example.invalid".into());
+        let _ = app.impose_gate(test_gate());
+        let operation = begin(&mut app);
+        assert!(
+            finish(
+                &mut app,
+                operation.clone(),
+                Outcome::Failed(failure.clone())
+            )
+            .is_empty()
+        );
+        assert!(!app.logout_pending);
+        assert!(app.copilot_logout.pending.is_none());
+        assert_eq!(app.active_view, view);
+        assert!(matches!(app.auth_state, AuthState::Done));
+        assert_eq!(
+            app.account_email.as_deref(),
+            Some("fixture@example.invalid")
+        );
+        assert!(app.pending_gate_verification.is_some());
+        assert!(read_toast(&app).contains(&failure.message()));
+        assert!(!read_toast(&app).contains("signed out"));
+        let retry = begin(&mut app);
+        assert!(finish(&mut app, operation.clone(), Outcome::Acknowledged).is_empty());
+        assert!(finish(&mut app, operation, Outcome::Failed(Failure::Rejected)).is_empty());
+        assert!(app.logout_pending);
+        assert!(
+            app.copilot_logout
+                .pending
+                .as_ref()
+                .unwrap()
+                .same_operation(&retry)
+        );
+        assert!(app.pending_gate_verification.is_some());
+        assert!(matches!(app.auth_state, AuthState::Done));
+    }
+
+    let mut app = test_app_with_agent();
+    let (old_tx, _old_rx) = tokio::sync::mpsc::unbounded_channel();
+    app.acp_tx = old_tx;
+    let _ = app.impose_gate(test_gate());
+    let old = begin(&mut app);
+    dispatch(Action::CopilotConnectionReset, &mut app);
+    assert!(!app.logout_pending);
+    assert!(matches!(app.auth_state, AuthState::Done));
+    assert!(app.pending_gate_verification.is_some());
+    let (new_tx, _new_rx) = tokio::sync::mpsc::unbounded_channel();
+    app.acp_tx = new_tx;
+    let current = begin(&mut app);
+    let old_toast = read_toast(&app);
+    for outcome in [Outcome::Acknowledged, Outcome::Failed(Failure::Rejected)] {
+        assert!(finish(&mut app, old.clone(), outcome).is_empty());
+        assert!(app.logout_pending);
+        assert!(
+            app.copilot_logout
+                .pending
+                .as_ref()
+                .unwrap()
+                .same_operation(&current)
+        );
+        assert!(app.pending_gate_verification.is_some());
+        assert_eq!(read_toast(&app), old_toast);
+    }
+
+    let mut meta = serde_json::Map::new();
+    meta.insert("terminal-auth".into(), serde_json::json!({}));
+    app.auth_methods = vec![acp::AuthMethod::Agent(
+        acp::AuthMethodAgent::new(acp::AuthMethodId::new("copilot-login"), "Copilot").meta(meta),
+    )];
+    let _effects = finish(&mut app, current.clone(), Outcome::Acknowledged);
+    assert!(!app.logout_pending);
+    assert!(app.copilot_logout.pending.is_none());
+    assert!(matches!(app.auth_state, AuthState::Pending { error: None }));
+    assert_eq!(app.active_view, ActiveView::Welcome);
+    assert!(app.pending_gate_verification.is_none());
+    assert_eq!(
+        app.login_method_id.as_ref().map(|id| id.0.as_ref()),
+        Some("copilot-login")
+    );
+    assert!(finish(&mut app, current, Outcome::Failed(Failure::Rejected)).is_empty());
+    assert!(matches!(app.auth_state, AuthState::Pending { error: None }));
+    assert!(
+        crate::app::dispatch::auth::dispatch_login_with(&mut app, || Ok(vec![
+            "/opt/fake/copilot".into(),
+            "login".into()
+        ]))
+        .is_empty()
+    );
+    assert!(
+        app.pending_terminal_command.is_some(),
+        "the login route remains usable"
+    );
+}
+
 /// `apply_setting_rollback` on a known key reverts the in-memory cache without emitting any new effects.
 #[test]
 fn rollback_known_key_reverts_cache_and_no_effect() {

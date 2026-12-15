@@ -2692,7 +2692,7 @@ pub(crate) async fn run(
                         app.show_toast(&format!(
                             "Disconnected. Reconnecting... (attempt {attempt})"
                         ));
-                        // Connection lost: an in-flight Copilot sign-in can no longer be acknowledged on it.
+                        // Connection lost: pending Copilot sign-in and sign-out can no longer be acknowledged.
                         let effs = dispatch::dispatch(Action::CopilotConnectionReset, &mut app);
                         if process_effects(effs, &mut tasks, &mut app, &progress_tx) {
                             break;
@@ -2718,7 +2718,7 @@ pub(crate) async fn run(
                         );
                         last_leader_generation = generation;
                         app.reconnect_pending = true;
-                        // Connection replaced: sign-in attempts from the old one are void.
+                        // Connection replaced: authentication attempts from the old one are void.
                         let effs = dispatch::dispatch(Action::CopilotConnectionReset, &mut app);
                         if process_effects(effs, &mut tasks, &mut app, &progress_tx) {
                             break;

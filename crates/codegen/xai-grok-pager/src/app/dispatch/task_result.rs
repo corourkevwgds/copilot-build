@@ -2176,8 +2176,21 @@ pub(super) fn dispatch_task_result(result: TaskResult, app: &mut AppView) -> Vec
         TaskResult::CreditLimitRecheckComplete { agent_id, meta } => {
             handle_credit_limit_recheck_complete(app, agent_id, meta)
         }
-        // The Copilot producer is wired into dispatch in the following task.
-        TaskResult::CopilotLogoutFinished { .. } => vec![],
+        TaskResult::CopilotLogoutFinished { operation, outcome } => {
+            if !app.copilot_logout.take_if_current(&operation, &app.acp_tx) {
+                return vec![];
+            }
+            app.logout_pending = false;
+            match outcome {
+                crate::app::actions::CopilotLogoutOutcome::Acknowledged => {
+                    dispatch_task_result(TaskResult::LogoutComplete, app)
+                }
+                crate::app::actions::CopilotLogoutOutcome::Failed(failure) => {
+                    app.show_toast(&failure.message());
+                    vec![]
+                }
+            }
+        }
         TaskResult::LogoutComplete => {
             app.auth_state = AuthState::Pending { error: None };
             app.logout_pending = false;

@@ -694,6 +694,8 @@ pub struct AppView {
     /// Copilot foreground sign-in attempt and the ACP authenticate it issued, if any.
     /// Child outcomes and auth results are honored only for the attempt and channel recorded here.
     pub(crate) copilot_login: crate::app::actions::CopilotLoginState,
+    /// Attempt and originating channel for an in-flight Copilot sign-out.
+    pub(crate) copilot_logout: crate::app::actions::CopilotLogoutState,
     /// Whether [`pending_pager_path`](Self::pending_pager_path) holds an ANSI-colored file (the minimal "full view" transcript).
     /// When true the event loop ensures the pager renders raw control codes (`less -R`) so the colors show instead of literal escapes.
     /// Plain-text transcripts (`/export` markdown) leave this false.
@@ -1412,6 +1414,7 @@ impl AppView {
             pending_pager_path: None,
             pending_terminal_command: None,
             copilot_login: Default::default(),
+            copilot_logout: Default::default(),
             pending_pager_ansi: false,
             minimal_state: crate::minimal_api::MinimalState::default(),
             welcome_menu_index: None,

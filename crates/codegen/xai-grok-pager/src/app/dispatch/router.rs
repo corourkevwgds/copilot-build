@@ -1297,6 +1297,7 @@ fn dispatch_inner(action: Action, app: &mut AppView) -> Vec<Effect> {
         },
         Action::CopilotConnectionReset => {
             super::auth::retire_copilot_login(app);
+            super::auth::retire_copilot_logout(app);
             vec![]
         }
         Action::RunCopilotCli(args) => {

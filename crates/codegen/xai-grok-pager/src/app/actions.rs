@@ -1688,10 +1688,13 @@ impl CopilotLogoutFailure {
     pub fn message(&self) -> String {
         match self {
             Self::Unsupported => {
-                "Sign-out is not supported by this Copilot runtime. You are still signed in."
+                "Sign-out is not supported by this Copilot runtime. You may still be signed in."
                     .to_string()
             }
-            Self::Rejected => "Copilot sign-out failed. You may still be signed in. Run /logout to try again.".to_string(),
+            Self::Rejected => {
+                "Copilot sign-out failed. You may still be signed in. Run /logout to try again."
+                    .to_string()
+            }
             Self::SendClosed | Self::ResponseDropped => {
                 "Copilot sign-out could not be confirmed because the connection was lost. You may still be signed in. Run /logout to try again."
                     .to_string()

@@ -15,13 +15,26 @@ use crate::scrollback::blocks::SessionEvent;
 use agent_client_protocol as acp;
 use xai_grok_config::Capability;
 
-/// `/logout`: ask the shell to clear auth, then return to the login screen.
+/// `/logout`: ask the Copilot runtime and wait for its acknowledgement.
 pub(super) fn dispatch_logout(app: &mut AppView) -> Vec<Effect> {
     if refuse_withheld(app, Capability::AccountLogin) {
         return vec![];
     }
+    if app.logout_pending || app.copilot_logout.pending.is_some() {
+        return vec![];
+    }
+    // Interactive cb connects to Copilot unconditionally, even if it advertises no auth methods.
+    let operation = app.copilot_logout.begin(&app.acp_tx);
     app.logout_pending = true;
-    vec![Effect::Logout]
+    vec![Effect::CopilotLogout { operation }]
+}
+
+/// Retire an unconfirmed sign-out when its connection is lost or replaced.
+pub(super) fn retire_copilot_logout(app: &mut AppView) {
+    if app.copilot_logout.invalidate() {
+        app.logout_pending = false;
+        app.show_toast(&crate::app::actions::CopilotLogoutFailure::ResponseDropped.message());
+    }
 }
 
 /// Ensure `login_method_id` is populated from stored auth methods.

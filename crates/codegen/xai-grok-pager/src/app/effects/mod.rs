@@ -182,6 +182,10 @@ pub(crate) fn execute(
                     TaskResult::LogoutComplete
                 });
         }
+        Effect::CopilotLogout { operation } => {
+            // Sent on the channel captured at dispatch, not whatever `acp_tx` is current when the task runs.
+            tasks.spawn(send_copilot_logout(operation));
+        }
         Effect::CancelAuth { request_seq } => {
             let tx = acp_tx.clone();
             tasks.spawn(async move { send_auth_cancel(&tx, request_seq).await });

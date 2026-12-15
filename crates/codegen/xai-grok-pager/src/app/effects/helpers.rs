@@ -5,7 +5,8 @@ use tokio::task::JoinSet;
 use xai_acp_lib::{AcpAgentTx, acp_send};
 use xai_grok_telemetry::events::ClipboardProbeDropReason;
 use super::actions::{
-    PermissionModePersist, ProbedAttachment, SubagentKillOutcome, TaskResult,
+    CopilotLogoutFailure, CopilotLogoutOutcome, CopilotOperationId, PermissionModePersist,
+    ProbedAttachment, SubagentKillOutcome, TaskResult,
 };
 use super::agent::AgentId;
 use crate::unified_log as ulog;
@@ -800,6 +801,35 @@ pub(super) fn count_chat_history_stats(history_path: &Path) -> (usize, usize) {
         }
     }
     (turn_count, tool_call_count)
+}
+/// Copilot `/logout`: exactly one typed ACP `logout`, sent on the operation's originating channel.
+/// Only `Ok` is an acknowledgement. `MethodNotFound`, any other error and both disconnect phases are failures,
+/// and none of them falls back to another request or backend.
+pub(super) async fn send_copilot_logout(operation: CopilotOperationId) -> TaskResult {
+    let outcome = match operation.origin() {
+        None => CopilotLogoutOutcome::Failed(CopilotLogoutFailure::SendClosed),
+        Some(tx) => match acp_send(acp::LogoutRequest::new(), &tx).await {
+            Ok(_) => CopilotLogoutOutcome::Acknowledged,
+            Err(e) => CopilotLogoutOutcome::Failed(copilot_logout_failure(&e)),
+        },
+    };
+    if let CopilotLogoutOutcome::Failed(failure) = &outcome {
+        ulog::error(
+            "copilot logout failed",
+            None,
+            Some(serde_json::json!({"failure": format!("{failure:?}")})),
+        );
+    }
+    TaskResult::CopilotLogoutFinished { operation, outcome }
+}
+/// Classify errors without exposing potentially sensitive runtime-supplied details.
+fn copilot_logout_failure(e: &acp::Error) -> CopilotLogoutFailure {
+    match xai_acp_lib::acp_channel_failure(e) {
+        Some(xai_acp_lib::AcpChannelFailure::SendFailed) => CopilotLogoutFailure::SendClosed,
+        Some(xai_acp_lib::AcpChannelFailure::RecvFailed) => CopilotLogoutFailure::ResponseDropped,
+        None if e.code == acp::ErrorCode::MethodNotFound => CopilotLogoutFailure::Unsupported,
+        None => CopilotLogoutFailure::Rejected,
+    }
 }
 pub(super) async fn send_logout(tx: &AcpAgentTx) {
     // Standard ACP logout (Copilot); fall back to the legacy extension for agents without it.

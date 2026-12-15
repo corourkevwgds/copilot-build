@@ -1617,6 +1617,96 @@ pub fn advertises_terminal_auth(
         .any(|m| m.id() == method_id && crate::acp::copilot::is_terminal_auth(m))
 }
 
+impl CopilotOperationId {
+    /// The channel this operation started on, while it is still alive.
+    /// Requests for the operation are sent here, never on whatever channel is current later.
+    pub fn origin(&self) -> Option<xai_acp_lib::AcpAgentTx> {
+        self.origin.upgrade()
+    }
+}
+
+/// Copilot `/logout` bookkeeping owned by `AppView`.
+/// `pending` is the one sign-out request in flight; only its result, on its originating channel, may change state.
+#[derive(Debug, Default)]
+pub struct CopilotLogoutState {
+    next_attempt: u64,
+    pub pending: Option<CopilotOperationId>,
+}
+
+impl CopilotLogoutState {
+    /// Start a new sign-out attempt on `origin`.
+    pub fn begin(&mut self, origin: &xai_acp_lib::AcpAgentTx) -> CopilotOperationId {
+        self.next_attempt += 1;
+        let operation = CopilotOperationId {
+            attempt: self.next_attempt,
+            origin: origin.downgrade(),
+        };
+        self.pending = Some(operation.clone());
+        operation
+    }
+
+    /// Consume the pending attempt if `operation` is it and its originating channel is `current`.
+    /// Anything else (superseded, retired, replayed or from another channel) returns `false` and changes nothing.
+    pub fn take_if_current(
+        &mut self,
+        operation: &CopilotOperationId,
+        current: &xai_acp_lib::AcpAgentTx,
+    ) -> bool {
+        let current_attempt = self
+            .pending
+            .as_ref()
+            .is_some_and(|pending| pending.same_operation(operation))
+            && operation.is_on(current);
+        if current_attempt {
+            self.pending = None;
+        }
+        current_attempt
+    }
+
+    /// Forget the pending attempt (connection lost or replaced); its late result becomes inert.
+    /// Returns whether an attempt was retired.
+    pub fn invalidate(&mut self) -> bool {
+        self.pending.take().is_some()
+    }
+}
+
+/// Why a Copilot sign-out was not acknowledged. None of these may be shown as signed out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CopilotLogoutFailure {
+    /// The runtime does not implement ACP `logout` (`MethodNotFound`).
+    Unsupported,
+    /// The runtime rejected the request; untrusted error details are not displayed.
+    Rejected,
+    /// The request could not be sent: the connection was already gone.
+    SendClosed,
+    /// The request was sent but the connection closed before an answer arrived.
+    ResponseDropped,
+}
+
+impl CopilotLogoutFailure {
+    /// Actionable, credential-free text for the user.
+    pub fn message(&self) -> String {
+        match self {
+            Self::Unsupported => {
+                "Sign-out is not supported by this Copilot runtime. You are still signed in."
+                    .to_string()
+            }
+            Self::Rejected => "Copilot sign-out failed. You may still be signed in. Run /logout to try again.".to_string(),
+            Self::SendClosed | Self::ResponseDropped => {
+                "Copilot sign-out could not be confirmed because the connection was lost. You may still be signed in. Run /logout to try again."
+                    .to_string()
+            }
+        }
+    }
+}
+
+/// Typed answer to a Copilot ACP `logout`. Only [`CopilotLogoutOutcome::Acknowledged`] may reset the session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CopilotLogoutOutcome {
+    Acknowledged,
+    Failed(CopilotLogoutFailure),
+}
+
 #[derive(Debug)]
 pub enum Effect {
     /// `session/set_config_option` on the agent.
@@ -2289,6 +2379,9 @@ pub enum Effect {
     },
     /// Log out via `x.ai/auth/logout` (shell clears auth.json and in-memory state).
     Logout,
+    /// Copilot `/logout`: one typed ACP `logout` on the operation's originating channel, with no fallback.
+    /// Answers with [`TaskResult::CopilotLogoutFinished`] for the same operation.
+    CopilotLogout { operation: CopilotOperationId },
     /// Cancel an in-flight interactive auth on the shell (`x.ai/auth/cancel`).
     /// Used when the user abandons mid-session `/login` so the device-code poll stops instead of running until the code expires.
     /// `request_seq` scopes the cancel so a delayed RPC cannot tear down a successor login.
@@ -3301,6 +3394,11 @@ pub enum TaskResult {
     },
     /// Shell acknowledged logout (auth cleared).
     LogoutComplete,
+    /// A Copilot ACP `logout` finished; `operation` names the attempt and the channel it was sent on.
+    CopilotLogoutFinished {
+        operation: CopilotOperationId,
+        outcome: CopilotLogoutOutcome,
+    },
     /// Best-effort `x.ai/auth/cancel` finished (no UI update; state already left Authenticating).
     AuthCancelComplete,
     /// Shell responded to `x.ai/auth/check_subscription`.

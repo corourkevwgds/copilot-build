@@ -44,6 +44,50 @@ fn j<'a, V: JsonKeyed + ?Sized>(v: &'a V, key: &str) -> &'a serde_json::Value {
 use std::path::PathBuf;
 use actions::ProbedAttachment;
 use xai_grok_shell::extensions::billing::{BillingConfig, Cent, UsagePeriod};
+
+#[tokio::test]
+async fn copilot_logout_protocol_matrix() {
+    use actions::{CopilotLogoutFailure as Failure, CopilotLogoutOutcome as Outcome, CopilotLogoutState};
+    use xai_acp_lib::AcpAgentMessage;
+
+    for (reply, expected) in [
+        (Some(Ok(Default::default())), Outcome::Acknowledged),
+        (Some(Err(acp::Error::method_not_found())), Outcome::Failed(Failure::Unsupported)),
+        (Some(Err(acp::Error::internal_error().data("synthetic-secret"))), Outcome::Failed(Failure::Rejected)),
+        (None, Outcome::Failed(Failure::ResponseDropped)),
+    ] {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let operation = CopilotLogoutState::default().begin(&tx);
+        let sent_operation = operation.clone();
+        let task = tokio::spawn(send_copilot_logout(operation));
+        let Some(AcpAgentMessage::Logout(request)) = rx.recv().await else {
+            panic!("expected exactly one typed logout request");
+        };
+        if let Some(reply) = reply {
+            request.response_tx.send(reply).expect("helper awaits response");
+        } else {
+            drop(request);
+        }
+        let TaskResult::CopilotLogoutFinished { operation, outcome } = task.await.unwrap() else {
+            panic!("expected a typed logout result");
+        };
+        assert!(operation.same_operation(&sent_operation));
+        assert!(operation.is_on(&tx));
+        assert_eq!(outcome, expected);
+        assert!(rx.try_recv().is_err(), "no fallback request");
+        if let Outcome::Failed(failure) = outcome {
+            assert!(!failure.message().contains("synthetic-secret"));
+        }
+    }
+
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    let operation = CopilotLogoutState::default().begin(&tx);
+    drop(rx);
+    let TaskResult::CopilotLogoutFinished { operation: result, outcome } =
+        send_copilot_logout(operation.clone()).await else { panic!("expected a typed result") };
+    assert!(result.same_operation(&operation));
+    assert_eq!(outcome, Outcome::Failed(Failure::SendClosed));
+}
 /// The invalid-params server detail survives `attach_prompt_usage` wrapping `error.data` as `{message, promptUsage}`.
 #[test]
 fn format_acp_error_reads_detail_from_wrapped_data() {
